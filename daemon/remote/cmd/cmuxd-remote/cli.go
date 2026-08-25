@@ -513,6 +513,7 @@ var workspaceGroupFlagKeys = map[string][]string{
 	"list":          {"window"},
 	"create":        {"name", "cwd", "from", "window"},
 	"ungroup":       {"group", "window"},
+	"set-directory": {"group", "directory", "cwd", "window"},
 	"delete":        {"group", "window"},
 	"rename":        {"group", "name", "window"},
 	"collapse":      {"group", "window"},
@@ -533,7 +534,7 @@ var workspaceGroupFlagKeys = map[string][]string{
 // "workspace-group" alias) by mapping each subcommand to its
 // workspace.group.* v2 method, mirroring the macOS cmux CLI flags.
 func runWorkspaceGroupRelay(socketPath string, args []string, jsonOutput bool, refreshAddr func() string) int {
-	const subcommandHint = "list, create, ungroup, delete, rename, collapse, expand, pin, unpin, add, remove, set-anchor, new-workspace, set-color, set-icon, move, focus"
+	const subcommandHint = "list, create, ungroup, delete, rename, collapse, expand, pin, unpin, add, remove, set-anchor, set-directory, new-workspace, set-color, set-icon, move, focus"
 	if len(args) == 0 {
 		fmt.Fprintf(os.Stderr, "cmux workspace group: requires a subcommand (%s)\n", subcommandHint)
 		return 2
@@ -609,6 +610,19 @@ func runWorkspaceGroupRelay(socketPath string, args []string, jsonOutput bool, r
 		if !takeGroupID() {
 			return fail("requires a group id or --group <id>")
 		}
+
+	case "set-directory":
+		if !takeGroupID() {
+			return fail("requires a group id or --group <id>")
+		}
+		directory, ok := parsed.flags["directory"]
+		if !ok {
+			directory, ok = parsed.flags["cwd"]
+		}
+		if !ok || strings.TrimSpace(directory) == "" {
+			return fail("requires --directory <path>")
+		}
+		params["directory"] = resolveRelayPath(directory)
 
 	case "rename":
 		if !takeGroupID() {
@@ -858,6 +872,29 @@ func applyWorkspaceEnvFallback(params map[string]any) {
 	if envWs := os.Getenv("CMUX_WORKSPACE_ID"); envWs != "" {
 		params["workspace_id"] = envWs
 	}
+}
+
+// resolveRelayPath matches the macOS CLI's resolvePath contract: expand a
+// leading tilde and make relative paths relative to the relay process cwd.
+func resolveRelayPath(path string) string {
+	expanded := path
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			if path == "~" {
+				expanded = home
+			} else {
+				expanded = filepath.Join(home, strings.TrimPrefix(path, "~/"))
+			}
+		}
+	}
+	if filepath.IsAbs(expanded) {
+		return expanded
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return expanded
+	}
+	return filepath.Join(cwd, expanded)
 }
 
 func applySurfaceEnvFallback(params map[string]any) {
@@ -1317,7 +1354,10 @@ func cliUsage() {
 	fmt.Fprintln(os.Stderr, "  open-notification         Open a notification")
 	fmt.Fprintln(os.Stderr, "  workspace group <sub>     Manage sidebar workspace groups (list, create, ungroup,")
 	fmt.Fprintln(os.Stderr, "                            delete, rename, collapse, expand, pin, unpin, add, remove,")
-	fmt.Fprintln(os.Stderr, "                            set-anchor, new-workspace, set-color, set-icon, move, focus)")
+	fmt.Fprintln(os.Stderr, "                            set-anchor, set-directory, new-workspace, set-color, set-icon,")
+	fmt.Fprintln(os.Stderr, "                            move, focus)")
+	fmt.Fprintln(os.Stderr, "    set-directory <group>   Change the group's project directory")
+	fmt.Fprintln(os.Stderr, "      --directory <path>    Directory path (also accepted as --cwd)")
 	fmt.Fprintln(os.Stderr, "  browser <sub>             Browser commands through the local cmux browser relay")
 	fmt.Fprintln(os.Stderr, "  claude-teams [args...]    Launch Claude Code in teammate mode")
 	fmt.Fprintln(os.Stderr, "  omo [args...]             Launch OpenCode with cmux integration")

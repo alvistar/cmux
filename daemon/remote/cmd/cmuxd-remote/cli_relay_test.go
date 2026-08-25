@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -434,5 +435,62 @@ func TestNewCommandsMethod(t *testing.T) {
 				t.Fatalf("%s: expected method %q, got %v", tt.args[0], tt.method, req["method"])
 			}
 		})
+	}
+}
+
+func TestWorkspaceGroupSetDirectoryRelayNormalizesDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sockPath, requests := startMockV2SocketWithRequestCapture(t)
+
+	code := runCLI([]string{
+		"--socket", sockPath, "workspace", "group", "set-directory",
+		"workspace_group:7", "--directory", "~/projects/cmux",
+	})
+	if code != 0 {
+		t.Fatalf("set-directory should return 0, got %d", code)
+	}
+	params := params(receiveRequest(t, requests))
+	if params["group_id"] != "workspace_group:7" {
+		t.Fatalf("expected positional group_id, got %v", params["group_id"])
+	}
+	if params["directory"] != filepath.Join(home, "projects", "cmux") {
+		t.Fatalf("expected expanded directory, got %v", params["directory"])
+	}
+	if _, ok := params["cwd"]; ok {
+		t.Fatalf("expected cwd to normalize to directory, got %v", params)
+	}
+}
+
+func TestWorkspaceGroupSetDirectoryRelayAcceptsCwdAliasAndFlagGroup(t *testing.T) {
+	sockPath, requests := startMockV2SocketWithRequestCapture(t)
+	code := runCLI([]string{
+		"--socket", sockPath, "workspace-group", "set-directory",
+		"--group", "workspace_group:8", "--cwd", "/tmp/cmux-project",
+	})
+	if code != 0 {
+		t.Fatalf("set-directory --cwd should return 0, got %d", code)
+	}
+	params := params(receiveRequest(t, requests))
+	if params["group_id"] != "workspace_group:8" {
+		t.Fatalf("expected --group id, got %v", params["group_id"])
+	}
+	if params["directory"] != "/tmp/cmux-project" {
+		t.Fatalf("expected cwd value under directory, got %v", params["directory"])
+	}
+}
+
+func TestWorkspaceGroupSetDirectoryRelayRejectsMissingDirectory(t *testing.T) {
+	sockPath, requests := startMockV2SocketWithRequestCapture(t)
+	code := runCLI([]string{
+		"--socket", sockPath, "workspace", "group", "set-directory", "workspace_group:9",
+	})
+	if code != 2 {
+		t.Fatalf("set-directory without a path should return 2, got %d", code)
+	}
+	select {
+	case req := <-requests:
+		t.Fatalf("expected no request for missing directory, got %v", req)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
