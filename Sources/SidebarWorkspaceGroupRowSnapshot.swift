@@ -10,6 +10,9 @@ import Foundation
 struct SidebarWorkspaceGroupRowSnapshot {
     let groupId: UUID
     let anchorWorkspaceId: UUID
+    /// Whether this header owns no workspace, so a click toggles the group
+    /// instead of focusing a session.
+    var rendersAsContainer: Bool = false
     let name: String
     let iconSymbol: String
     let tintHex: String?

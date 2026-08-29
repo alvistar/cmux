@@ -1,3 +1,4 @@
+import CmuxSettings
 import CmuxWorkspaces
 import Foundation
 
@@ -32,10 +33,17 @@ enum SidebarWorkspaceRenderItem {
         }
     }
 
+    /// - Parameter headerStyle: In ``WorkspaceGroupHeaderStyle/anchor`` the
+    ///   anchor workspace is drawn as the header and emits no row of its own.
+    ///   In ``WorkspaceGroupHeaderStyle/container`` every member keeps its row
+    ///   and the header takes the group's own id as its row identity — the
+    ///   same identity an empty group already uses — so the header and the
+    ///   anchor's member row never claim the same id.
     static func renderItems(
         tabs: [Workspace],
         groupsById: [UUID: WorkspaceGroup],
-        orderedGroups: [WorkspaceGroup]? = nil
+        orderedGroups: [WorkspaceGroup]? = nil,
+        headerStyle: WorkspaceGroupHeaderStyle = .anchor
     ) -> [SidebarWorkspaceRenderItem] {
         guard !tabs.isEmpty || !groupsById.isEmpty else { return [] }
         var items: [SidebarWorkspaceRenderItem] = []
@@ -53,7 +61,9 @@ enum SidebarWorkspaceRenderItem {
                     if !emittedHeaders.contains(groupId) {
                         items.append(.groupHeader(
                             groupId: group.id,
-                            anchorWorkspaceId: group.anchorWorkspaceId
+                            anchorWorkspaceId: headerStyle.rendersHeaderAsContainer
+                                ? group.id
+                                : group.anchorWorkspaceId
                         ))
                         emittedHeaders.insert(groupId)
                         collapsedByGroupId[groupId] = group.isCollapsed
@@ -63,8 +73,11 @@ enum SidebarWorkspaceRenderItem {
                     skipChildrenUntilNextGroup = collapsedByGroupId[groupId] ?? false
                 }
             }
-            // Anchor workspaces are represented exclusively by the group header.
-            if let groupId, let group = groupsById[groupId], group.anchorWorkspaceId == tab.id {
+            // In anchor style the anchor workspace is represented exclusively
+            // by the group header. In container style it keeps its own row
+            // like every other member.
+            if !headerStyle.rendersHeaderAsContainer,
+               let groupId, let group = groupsById[groupId], group.anchorWorkspaceId == tab.id {
                 continue
             }
             if groupId == nil || !skipChildrenUntilNextGroup {

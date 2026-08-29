@@ -24,5 +24,15 @@ public struct WorkspaceGroupsCatalogSection: SettingCatalogSection {
         userDefaultsKey: "workspaceGroup.newWorkspacePlacement"
     )
 
+    /// Whether a group header draws its anchor workspace (the shipped
+    /// default) or acts as a pure container with every member on its own row.
+    /// Defaults to ``WorkspaceGroupHeaderStyle/anchor`` so the sidebar is
+    /// unchanged until a user opts in.
+    public let headerStyle = DefaultsKey<WorkspaceGroupHeaderStyle>(
+        id: "workspaceGroups.headerStyle",
+        defaultValue: .anchor,
+        userDefaultsKey: "workspaceGroup.headerStyle"
+    )
+
     public init() {}
 }

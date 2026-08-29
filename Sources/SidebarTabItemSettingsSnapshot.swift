@@ -30,6 +30,9 @@ struct SidebarTabItemSettingsSnapshot: Equatable {
     let visibleAuxiliaryDetails: SidebarWorkspaceAuxiliaryDetailVisibility
     let iMessageModeEnabled: Bool
     let workspaceTodoChecklistStyle: WorkspaceTodoChecklistStyle
+    /// Whether a group header draws its anchor workspace or acts as a pure
+    /// container. Resolved here so sidebar rows never read defaults per row.
+    let workspaceGroupHeaderStyle: WorkspaceGroupHeaderStyle
 
     var usesLastSegmentPath: Bool { branchDirectory.usesLastSegmentPath }
     var showsSSH: Bool { details.showSSH }
@@ -91,6 +94,7 @@ struct SidebarTabItemSettingsSnapshot: Equatable {
         notificationBadgeColorHex = settings.value(for: workspaceColors.notificationBadgeColorHex).nilIfEmpty
         iMessageModeEnabled = IMessageModeSettings.isEnabled(defaults: defaults)
         workspaceTodoChecklistStyle = settings.value(for: betaFeatures.workspaceTodosChecklistStyle)
+        workspaceGroupHeaderStyle = settings.value(for: WorkspaceGroupsCatalogSection().headerStyle)
     }
 
     private static func bool(

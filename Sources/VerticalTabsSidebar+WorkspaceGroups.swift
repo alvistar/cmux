@@ -16,11 +16,18 @@ extension VerticalTabsSidebar {
         let liveAnchorId = group.liveAnchorWorkspaceId
         // Empty groups use their durable group id as the native drag identity;
         // live groups use the workspace anchor. Keep the visual source state
-        // keyed to the same identity the drag monitor publishes.
-        let dragIdentity = group.isEmpty ? group.id : anchorId
-        let isAnchorActive = liveAnchorId.map { tabManager.selectedTabId == $0 } ?? false
-        let isMultiSelected = liveAnchorId.map { selectedTabIds.contains($0) } ?? false
-            && selectedTabIds.count > 1
+        // keyed to the same identity the drag monitor publishes. A container
+        // header owns no workspace and uses the group id in every state.
+        let header = SidebarWorkspaceGroupHeaderProjection(
+            group: group,
+            headerStyle: settings.workspaceGroupHeaderStyle,
+            memberWorkspaceIds: memberWorkspaceIds,
+            selectedWorkspaceId: tabManager.selectedTabId,
+            selectedWorkspaceIds: selectedTabIds
+        )
+        let dragIdentity = header.dragIdentity
+        let isAnchorActive = header.isAnchorActive
+        let isMultiSelected = header.isMultiSelected
         let anchorCwd = liveAnchorId.flatMap { renderContext.workspaceById[$0]?.currentDirectory }
         let resolvedConfig = cmuxConfigStore.resolveWorkspaceGroupConfig(forCwd: anchorCwd)
         let effectiveColor = group.customColor ?? resolvedConfig?.color
@@ -41,31 +48,23 @@ extension VerticalTabsSidebar {
         // The AppKit controller applies the current unread snapshot after row
         // construction, keeping this root projection outside Observation.
         let unreadSnapshot = SidebarUnreadSnapshot()
-        let anchorUnreadCount: Int = {
-            if group.isCollapsed {
-                return memberWorkspaceIds.reduce(0) { partial, workspaceId in
-                    partial + unreadSnapshot.unreadCount(forWorkspaceId: workspaceId)
-                }
-            }
-            return liveAnchorId.map { unreadSnapshot.unreadCount(forWorkspaceId: $0) } ?? 0
-        }()
-        let anchorIds = liveAnchorId.map { [$0] } ?? []
-        let canMarkAnchorRead = unreadSnapshot.canMarkWorkspaceRead(forWorkspaceIds: anchorIds)
-        let canMarkAnchorUnread = unreadSnapshot.canMarkWorkspaceUnread(forWorkspaceIds: anchorIds)
-        let anchorHasLatestNotification = liveAnchorId.map {
+        let anchorUnreadCount = header.badgeWorkspaceIds.reduce(0) { partial, workspaceId in
+            partial + unreadSnapshot.unreadCount(forWorkspaceId: workspaceId)
+        }
+        let canMarkAnchorRead = unreadSnapshot.canMarkWorkspaceRead(
+            forWorkspaceIds: header.groupReadTargetIds
+        )
+        let canMarkAnchorUnread = unreadSnapshot.canMarkWorkspaceUnread(
+            forWorkspaceIds: header.groupReadTargetIds
+        )
+        let anchorHasLatestNotification = header.latestNotificationWorkspaceIds.contains {
             unreadSnapshot.summary(forWorkspaceId: $0).hasLatestNotification
-        } ?? false
-        // "Mark all workspaces in group" targets the contained workspaces only,
-        // never the anchor: the anchor is the group's own row, whose read status
-        // is owned by the separate "Mark Group as Read/Unread" actions.
-        let nonAnchorMemberIds = memberWorkspaceIds.filter { memberId in
-            liveAnchorId.map { $0 != memberId } ?? true
         }
         let canMarkAllRead = unreadSnapshot.canMarkWorkspaceRead(
-            forWorkspaceIds: nonAnchorMemberIds
+            forWorkspaceIds: header.markAllWorkspaceIds
         )
         let canMarkAllUnread = unreadSnapshot.canMarkWorkspaceUnread(
-            forWorkspaceIds: nonAnchorMemberIds
+            forWorkspaceIds: header.markAllWorkspaceIds
         )
         let topDropIndicatorVisible = SidebarTabDropIndicatorPredicate().topVisible(
             forTabId: anchorId,
@@ -116,9 +115,17 @@ extension VerticalTabsSidebar {
                 tabManager?.toggleWorkspaceGroupCollapsed(groupId: groupId)
             },
             onFocusAnchor: {
-                [weak tabManager, anchorId, selectedTabIds = $selectedTabIds,
+                [weak tabManager, anchorId, groupId = group.id,
+                 rendersAsContainer = header.rendersAsContainer,
+                 selectedTabIds = $selectedTabIds,
                  lastSidebarSelectionIndex = $lastSidebarSelectionIndex] modifiers in
                 guard let tabManager else { return }
+                // A container header owns no workspace, so a click toggles the
+                // group rather than focusing a session.
+                if rendersAsContainer {
+                    tabManager.toggleWorkspaceGroupCollapsed(groupId: groupId)
+                    return
+                }
                 guard let anchorTab = tabManager.tabs.first(where: { $0.id == anchorId }) else { return }
                 if modifiers.contains(.command) || modifiers.contains(.shift) {
                     let anchorIds = Set(tabManager.workspaceGroups.compactMap(\.liveAnchorWorkspaceId))
@@ -235,32 +242,33 @@ extension VerticalTabsSidebar {
             unreadDependencyWorkspaceIds: Set(memberWorkspaceIds)
                 .union(liveAnchorId.map { [$0] } ?? []),
             unreadRebuild: {
-                [model, liveAnchorId,
-                 isCollapsed = group.isCollapsed, memberWorkspaceIds,
-                 nonAnchorMemberIds] snapshot in
-                // Membership and collapse are structural row inputs, so their
-                // changes rebuild this configuration. Reuse the render context's
-                // indexed members instead of rescanning every tab per unread row.
+                [model,
+                 badgeWorkspaceIds = header.badgeWorkspaceIds,
+                 groupReadTargetIds = header.groupReadTargetIds,
+                 markAllWorkspaceIds = header.markAllWorkspaceIds,
+                 latestNotificationWorkspaceIds = header.latestNotificationWorkspaceIds] snapshot in
+                // Membership, collapse, and header style are structural row
+                // inputs, so their changes rebuild this configuration. The
+                // projection's id lists already encode the style, so an unread
+                // refresh never re-derives anchor-versus-container semantics.
                 var fresh = model
-                fresh.anchorUnreadCount = isCollapsed
-                    ? memberWorkspaceIds.reduce(0) {
-                        $0 + snapshot.unreadCount(forWorkspaceId: $1)
-                    }
-                    : liveAnchorId.map { snapshot.unreadCount(forWorkspaceId: $0) } ?? 0
+                fresh.anchorUnreadCount = badgeWorkspaceIds.reduce(0) {
+                    $0 + snapshot.unreadCount(forWorkspaceId: $1)
+                }
                 fresh.canMarkRead = snapshot.canMarkWorkspaceRead(
-                    forWorkspaceIds: liveAnchorId.map { [$0] } ?? []
+                    forWorkspaceIds: groupReadTargetIds
                 )
                 fresh.canMarkUnread = snapshot.canMarkWorkspaceUnread(
-                    forWorkspaceIds: liveAnchorId.map { [$0] } ?? []
+                    forWorkspaceIds: groupReadTargetIds
                 )
-                fresh.hasLatestNotifications = liveAnchorId.map {
+                fresh.hasLatestNotifications = latestNotificationWorkspaceIds.contains {
                     snapshot.summary(forWorkspaceId: $0).hasLatestNotification
-                } ?? false
+                }
                 fresh.canMarkAllRead = snapshot.canMarkWorkspaceRead(
-                    forWorkspaceIds: nonAnchorMemberIds
+                    forWorkspaceIds: markAllWorkspaceIds
                 )
                 fresh.canMarkAllUnread = snapshot.canMarkWorkspaceUnread(
-                    forWorkspaceIds: nonAnchorMemberIds
+                    forWorkspaceIds: markAllWorkspaceIds
                 )
                 return fresh
             }
@@ -279,10 +287,16 @@ extension VerticalTabsSidebar {
         let settings = renderContext.tabItemSettings
         let anchorId = group.anchorWorkspaceId
         let liveAnchorId = group.liveAnchorWorkspaceId
-        let dragIdentity = group.isEmpty ? group.id : anchorId
-        let isAnchorActive = liveAnchorId.map { tabManager.selectedTabId == $0 } ?? false
-        let isMultiSelected = liveAnchorId.map { selectedTabIds.contains($0) } ?? false
-            && selectedTabIds.count > 1
+        let header = SidebarWorkspaceGroupHeaderProjection(
+            group: group,
+            headerStyle: settings.workspaceGroupHeaderStyle,
+            memberWorkspaceIds: memberWorkspaceIds,
+            selectedWorkspaceId: tabManager.selectedTabId,
+            selectedWorkspaceIds: selectedTabIds
+        )
+        let dragIdentity = header.dragIdentity
+        let isAnchorActive = header.isAnchorActive
+        let isMultiSelected = header.isMultiSelected
         let anchorCwd = liveAnchorId.flatMap { renderContext.workspaceById[$0]?.currentDirectory }
         let resolvedConfig = cmuxConfigStore.resolveWorkspaceGroupConfig(forCwd: anchorCwd)
         let effectiveColor = group.customColor ?? resolvedConfig?.color
@@ -300,34 +314,23 @@ extension VerticalTabsSidebar {
         )
         let cwdContextMenuItems = resolvedConfig?.contextMenuItems ?? []
         let newWorkspacePlacement = resolvedConfig?.newWorkspacePlacement
-        let anchorUnreadCount: Int = {
-            if group.isCollapsed {
-                return memberWorkspaceIds.reduce(0) { partial, workspaceId in
-                    partial + (unreadSummariesByWorkspaceId[workspaceId]?.unreadCount ?? 0)
-                }
-            }
-            return liveAnchorId.flatMap { unreadSummariesByWorkspaceId[$0]?.unreadCount } ?? 0
-        }()
+        let anchorUnreadCount = header.badgeWorkspaceIds.reduce(0) { partial, workspaceId in
+            partial + (unreadSummariesByWorkspaceId[workspaceId]?.unreadCount ?? 0)
+        }
         let canMarkAnchorRead = unreadSnapshot.canMarkWorkspaceRead(
-            forWorkspaceIds: liveAnchorId.map { [$0] } ?? []
+            forWorkspaceIds: header.groupReadTargetIds
         )
         let canMarkAnchorUnread = unreadSnapshot.canMarkWorkspaceUnread(
-            forWorkspaceIds: liveAnchorId.map { [$0] } ?? []
+            forWorkspaceIds: header.groupReadTargetIds
         )
-        let anchorHasLatestNotification = liveAnchorId.map {
+        let anchorHasLatestNotification = header.latestNotificationWorkspaceIds.contains {
             notificationIndex.hasNotification(workspaceId: $0)
-        } ?? false
-        // "Mark all workspaces in group" targets the contained workspaces only,
-        // never the anchor: the anchor is the group's own row, whose read status
-        // is owned by the separate "Mark Group as Read/Unread" actions.
-        let nonAnchorMemberIds = memberWorkspaceIds.filter { memberId in
-            liveAnchorId.map { $0 != memberId } ?? true
         }
         let canMarkAllRead = unreadSnapshot.canMarkWorkspaceRead(
-            forWorkspaceIds: nonAnchorMemberIds
+            forWorkspaceIds: header.markAllWorkspaceIds
         )
         let canMarkAllUnread = unreadSnapshot.canMarkWorkspaceUnread(
-            forWorkspaceIds: nonAnchorMemberIds
+            forWorkspaceIds: header.markAllWorkspaceIds
         )
         let rowId = SidebarWorkspaceRenderItemID.group(group.id)
         let isPointerHovering = pointerInteractionMonitor.hoveredRowId == rowId
@@ -346,7 +349,8 @@ extension VerticalTabsSidebar {
         )
         return SidebarWorkspaceGroupRowSnapshot(
             groupId: group.id,
-            anchorWorkspaceId: group.anchorWorkspaceId,
+            anchorWorkspaceId: header.dragIdentity,
+            rendersAsContainer: header.rendersAsContainer,
             name: group.name,
             iconSymbol: effectiveIcon,
             tintHex: effectiveColor,
@@ -422,8 +426,14 @@ extension VerticalTabsSidebar {
             onToggleCollapsed: { [weak tabManager, groupId = snapshot.groupId] in
                 tabManager?.toggleWorkspaceGroupCollapsed(groupId: groupId)
             },
-            onFocusAnchor: { [weak tabManager, anchorId = snapshot.anchorWorkspaceId, selectedTabIds = $selectedTabIds, lastSidebarSelectionIndex = $lastSidebarSelectionIndex] modifiers in
+            onFocusAnchor: { [weak tabManager, anchorId = snapshot.anchorWorkspaceId, groupId = snapshot.groupId, rendersAsContainer = snapshot.rendersAsContainer, selectedTabIds = $selectedTabIds, lastSidebarSelectionIndex = $lastSidebarSelectionIndex] modifiers in
                 guard let tabManager else { return }
+                // A container header owns no workspace, so a click toggles the
+                // group rather than focusing a session.
+                if rendersAsContainer {
+                    tabManager.toggleWorkspaceGroupCollapsed(groupId: groupId)
+                    return
+                }
                 guard let anchorTab = tabManager.tabs.first(where: { $0.id == anchorId }) else { return }
                 if modifiers.contains(.command) || modifiers.contains(.shift) {
                     let anchorIds = Set(tabManager.workspaceGroups.compactMap(\.liveAnchorWorkspaceId))
