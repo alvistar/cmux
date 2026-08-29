@@ -12,6 +12,7 @@ final class WorkspaceListGroupedProjectionCache {
         let workspaces: [MobileWorkspacePreview]
         let groups: [MobileWorkspaceGroupPreview]
         let appliesRecencySort: Bool
+        let headerStyle: MobileWorkspaceGroupHeaderStyle
     }
 
     private var input: Input?
@@ -20,20 +21,24 @@ final class WorkspaceListGroupedProjectionCache {
     func items(
         workspaces: [MobileWorkspacePreview],
         groups: [MobileWorkspaceGroupPreview],
-        appliesRecencySort: Bool
+        appliesRecencySort: Bool,
+        headerStyle: MobileWorkspaceGroupHeaderStyle = .anchor
     ) -> [MobileWorkspaceListItem] {
         let input = Input(
             workspaces: workspaces,
             groups: groups,
-            appliesRecencySort: appliesRecencySort
+            appliesRecencySort: appliesRecencySort,
+            headerStyle: headerStyle
         )
         if self.input == input {
             return projectedItems
         }
 
         let projectedItems = appliesRecencySort
-            ? MobileWorkspaceRecencyOrder().groupedDisplayItems(workspaces, groups: groups)
-            : MobileWorkspaceListItem.items(workspaces: workspaces, groups: groups)
+            ? MobileWorkspaceRecencyOrder().groupedDisplayItems(
+                workspaces, groups: groups, headerStyle: headerStyle)
+            : MobileWorkspaceListItem.items(
+                workspaces: workspaces, groups: groups, headerStyle: headerStyle)
         self.input = input
         self.projectedItems = projectedItems
         return projectedItems

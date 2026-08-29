@@ -70,10 +70,14 @@ public enum MobileWorkspaceListItem: Identifiable, Equatable, Sendable {
     /// - Parameters:
     ///   - workspaces: The workspaces in the Mac's spatial order.
     ///   - groups: The group sections, keyed by id for header lookup.
+    ///   - headerStyle: The publishing Mac's group header style. In
+    ///     `.container` the anchor keeps its own row like any other member and
+    ///     the header badge always reflects the whole group.
     /// - Returns: The ordered drawable items.
     public static func items(
         workspaces: [MobileWorkspacePreview],
-        groups: [MobileWorkspaceGroupPreview]
+        groups: [MobileWorkspaceGroupPreview],
+        headerStyle: MobileWorkspaceGroupHeaderStyle = .anchor
     ) -> [MobileWorkspaceListItem] {
         guard !workspaces.isEmpty || !groups.isEmpty else { return [] }
         // A move prediction updates workspace membership before the host's
@@ -150,7 +154,10 @@ public enum MobileWorkspaceListItem: Identifiable, Equatable, Sendable {
                 flushGroupFooter()
                 lastEmittedGroupID = groupID
                 if let groupID, let group = groupsByID[groupID], !emittedHeaders.contains(groupID) {
-                    let unread = group.isCollapsed
+                    // A container header owns no workspace, so it always
+                    // reflects the group; an anchor header reflects only its
+                    // anchor while expanded, because members show their own.
+                    let unread = group.isCollapsed || headerStyle.rendersHeaderAsContainer
                         ? groupUnreadByGroupID[groupID, default: .read]
                         : anchorUnreadByGroupID[groupID, default: .read]
                     items.append(.groupHeader(group, unread: unread))
@@ -159,8 +166,10 @@ public enum MobileWorkspaceListItem: Identifiable, Equatable, Sendable {
                 }
             }
 
-            if let groupID, let group = groupsByID[groupID], group.liveAnchorWorkspaceID == workspace.id {
-                // Anchor is represented exclusively by the group header.
+            if !headerStyle.rendersHeaderAsContainer,
+               let groupID, let group = groupsByID[groupID], group.liveAnchorWorkspaceID == workspace.id {
+                // Anchor style: the anchor is represented exclusively by the
+                // group header. Container style keeps its row like any member.
                 continue
             }
 

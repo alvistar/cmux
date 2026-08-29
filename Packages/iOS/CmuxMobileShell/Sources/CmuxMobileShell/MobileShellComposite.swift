@@ -430,6 +430,13 @@ public final class MobileShellComposite: MobileTerminalOutputSinking {
     /// entry in ``workspacesByMac``. Each group's `isCollapsed` reflects this
     /// device's choice (see ``groupCollapseStore``), not the Mac's live value.
     public internal(set) var workspaceGroups: [MobileWorkspaceGroupPreview] = []
+    /// How the foreground Mac draws its group headers, mirrored from its
+    /// `workspaceGroups.headerStyle`. The phone owns no preference of its own.
+    ///
+    /// One style is published for the whole list, not one per Mac: in an
+    /// aggregated multi-Mac list a secondary Mac's groups render in the
+    /// foreground Mac's style.
+    public internal(set) var workspaceGroupHeaderStyle: MobileWorkspaceGroupHeaderStyle = .anchor
 
     /// The distinct per-pairing color index map (the SAME assignment the aggregated
     /// workspace avatars use), so the Computers screen can color each Mac's row to
@@ -14334,6 +14341,11 @@ public final class MobileShellComposite: MobileTerminalOutputSinking {
             mergeExistingWorkspaces: mergeExistingWorkspaces,
             groupsAreAuthoritative: groupsAreAuthoritative
         )
+        // Only a full-list response carries the host's sidebar preference; a
+        // merge or scoped attach omits it and must not reset the style.
+        if groupsAreAuthoritative, let rawHeaderStyle = response.groupHeaderStyle {
+            workspaceGroupHeaderStyle = MobileWorkspaceGroupHeaderStyle(wireValue: rawHeaderStyle)
+        }
         setForegroundWorkspaceState(
             workspaces: remoteWorkspaces, groups: groups, merge: mergeExistingWorkspaces)
         #if DEBUG

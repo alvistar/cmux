@@ -30,6 +30,7 @@ public struct MobileWorkspaceRecencyOrder: Sendable {
         let newestActivityAt: Date?
         let isPinned: Bool
         let stableIndex: Int
+        let headerStyle: MobileWorkspaceGroupHeaderStyle
 
         var items: [MobileWorkspaceListItem] {
             guard let group else {
@@ -37,7 +38,8 @@ public struct MobileWorkspaceRecencyOrder: Sendable {
             }
             return MobileWorkspaceListItem.items(
                 workspaces: workspaces,
-                groups: [group]
+                groups: [group],
+                headerStyle: headerStyle
             )
         }
     }
@@ -83,7 +85,8 @@ public struct MobileWorkspaceRecencyOrder: Sendable {
     /// - Returns: Group headers and workspace rows in Recent Activity order.
     public func groupedDisplayItems(
         _ workspaces: [MobileWorkspacePreview],
-        groups: [MobileWorkspaceGroupPreview]
+        groups: [MobileWorkspaceGroupPreview],
+        headerStyle: MobileWorkspaceGroupHeaderStyle = .anchor
     ) -> [MobileWorkspaceListItem] {
         let groupsByID = Dictionary(
             groups.map { ($0.id, $0) },
@@ -110,7 +113,8 @@ public struct MobileWorkspaceRecencyOrder: Sendable {
                     workspaces: [workspace],
                     newestActivityAt: workspace.lastActivityAt,
                     isPinned: workspace.isPinned,
-                    stableIndex: index
+                    stableIndex: index,
+                    headerStyle: headerStyle
                 ))
                 continue
             }
@@ -136,7 +140,8 @@ public struct MobileWorkspaceRecencyOrder: Sendable {
                     workspaces: [],
                     newestActivityAt: nil,
                     isPinned: group.isPinned,
-                    stableIndex: workspaces.count + groupIndex
+                    stableIndex: workspaces.count + groupIndex,
+                    headerStyle: headerStyle
                 ))
                 continue
             }
@@ -145,7 +150,8 @@ public struct MobileWorkspaceRecencyOrder: Sendable {
                 workspaces: members.workspaces,
                 newestActivityAt: members.newestActivityAt,
                 isPinned: group.isPinned || members.containsPinnedWorkspace,
-                stableIndex: members.firstWorkspaceIndex
+                stableIndex: members.firstWorkspaceIndex,
+                headerStyle: headerStyle
             ))
         }
 

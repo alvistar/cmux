@@ -1,5 +1,6 @@
 import AppKit
 import CMUXMobileCore
+import CmuxSettings
 import CmuxWorkspaces
 import Foundation
 
@@ -172,7 +173,12 @@ extension TerminalController {
 
         var payload: [String: Any] = [
             "workspaces": workspaces,
-            "groups": groups
+            "groups": groups,
+            // Per-Mac sidebar preference, so the phone renders group headers the
+            // way its Mac does. Older phones ignore the key and keep the anchor
+            // projection they already had.
+            "group_header_style": UserDefaultsSettingsClient(defaults: .standard)
+                .value(for: SettingCatalog().workspaceGroups.headerStyle).rawValue
         ]
         if let createdWorkspaceID {
             payload["created_workspace_id"] = createdWorkspaceID

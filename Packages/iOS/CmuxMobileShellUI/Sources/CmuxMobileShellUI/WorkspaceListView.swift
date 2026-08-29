@@ -270,6 +270,13 @@ struct WorkspaceListView: View {
     /// while the visible scope spans computers (All Computers). A single-Mac
     /// scope keeps that Mac's own order — the sort exists to make the
     /// cross-computer order deterministic, not to rewrite one Mac's sidebar.
+    /// How the foreground Mac draws group headers. The phone follows its Mac
+    /// and owns no preference of its own; a host that never published the
+    /// field resolves to the anchor projection it always had.
+    var workspaceGroupHeaderStyle: MobileWorkspaceGroupHeaderStyle {
+        store?.workspaceGroupHeaderStyle ?? .anchor
+    }
+
     var appliesRecencySort: Bool {
         guard workspaceSortMode == .recentActivity else { return false }
         switch visibleMacSelection {
@@ -431,10 +438,15 @@ struct WorkspaceListView: View {
         if appliesRecencySort {
             return MobileWorkspaceRecencyOrder().groupedDisplayItems(
                 groupedWorkspaces,
-                groups: groups
+                groups: groups,
+                headerStyle: workspaceGroupHeaderStyle
             )
         }
-        return MobileWorkspaceListItem.items(workspaces: groupedWorkspaces, groups: groups)
+        return MobileWorkspaceListItem.items(
+            workspaces: groupedWorkspaces,
+            groups: groups,
+            headerStyle: workspaceGroupHeaderStyle
+        )
     }
     var groupsByID: [MobileWorkspaceGroupPreview.ID: MobileWorkspaceGroupPreview] {
         Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -454,7 +466,8 @@ struct WorkspaceListView: View {
         if appliesRecencySort {
             return MobileWorkspaceRecencyOrder().groupedDisplayItems(
                 displayedGroupedWorkspaces,
-                groups: groups
+                groups: groups,
+                headerStyle: workspaceGroupHeaderStyle
             )
         }
         guard optimisticGroupedState.optimisticOrder != nil else {
@@ -462,7 +475,8 @@ struct WorkspaceListView: View {
         }
         return MobileWorkspaceListItem.items(
             workspaces: displayedGroupedWorkspaces,
-            groups: groups
+            groups: groups,
+            headerStyle: workspaceGroupHeaderStyle
         )
     }
 

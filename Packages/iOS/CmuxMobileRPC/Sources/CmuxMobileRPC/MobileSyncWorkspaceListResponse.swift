@@ -321,12 +321,16 @@ public struct MobileSyncWorkspaceListResponse: Decodable, Sendable {
     public let createdWorkspaceID: String?
     /// Identifier of a terminal created by the request, if any.
     public let createdTerminalID: String?
+    /// The publishing Mac's group header style, verbatim. `nil` when the host
+    /// predates the setting; callers resolve that to the anchor projection.
+    public let groupHeaderStyle: String?
 
     private enum CodingKeys: String, CodingKey {
         case workspaces
         case groups
         case createdWorkspaceID = "created_workspace_id"
         case createdTerminalID = "created_terminal_id"
+        case groupHeaderStyle = "group_header_style"
     }
 
     /// Decodes a workspace-list response, defaulting `groups` to empty so a Mac
@@ -341,6 +345,7 @@ public struct MobileSyncWorkspaceListResponse: Decodable, Sendable {
         groups = try container.decodeIfPresent([Group].self, forKey: .groups) ?? []
         createdWorkspaceID = try container.decodeIfPresent(String.self, forKey: .createdWorkspaceID)
         createdTerminalID = try container.decodeIfPresent(String.self, forKey: .createdTerminalID)
+        groupHeaderStyle = try container.decodeIfPresent(String.self, forKey: .groupHeaderStyle)
     }
 
     /// Decode a workspace-list response from raw JSON data.
@@ -363,12 +368,14 @@ extension MobileSyncWorkspaceListResponse {
         groups: [Group],
         groupsFieldWasPresent: Bool = true,
         createdWorkspaceID: String?,
-        createdTerminalID: String?
+        createdTerminalID: String?,
+        groupHeaderStyle: String? = nil
     ) {
         self.workspaces = workspaces
         self.groups = groups
         self.groupsFieldWasPresent = groupsFieldWasPresent
         self.createdWorkspaceID = createdWorkspaceID
         self.createdTerminalID = createdTerminalID
+        self.groupHeaderStyle = groupHeaderStyle
     }
 }
