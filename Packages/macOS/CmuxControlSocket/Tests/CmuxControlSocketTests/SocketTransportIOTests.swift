@@ -30,6 +30,17 @@ private final class ResultBox: @unchecked Sendable {
         #expect((count > 0 ? Data(buffer.prefix(count)) : Data()) == payload)
     }
 
+    @Test func writeAllRejectsOversizedPayloadBeforeWriting() throws {
+        let sockets = try UnixSocketFixture.makeSocketPair()
+        defer {
+            Darwin.close(sockets.reader)
+            Darwin.close(sockets.writer)
+        }
+
+        let payload = Data(repeating: 0x78, count: SocketTransport.maximumWriteBytes + 1)
+        #expect(!transport.writeAll(payload, to: sockets.writer))
+    }
+
     @Test func writeAllReturnsWhenPeerDoesNotRead() throws {
         let sockets = try UnixSocketFixture.makeSocketPair()
         defer {
@@ -122,5 +133,12 @@ private final class ResultBox: @unchecked Sendable {
 
     @Test func probeCommandReturnsNilForMissingSocket() {
         #expect(transport.probeCommand("ping", at: UnixSocketFixture.makeTempSocketPath(), timeout: 0.2) == nil)
+    }
+
+    @Test func probeCommandRejectsFramingControlsAndEmbeddedNulPath() {
+        let path = UnixSocketFixture.makeTempSocketPath()
+        #expect(transport.probeCommand("ping\nsecond", at: path, timeout: 0.2) == nil)
+        #expect(transport.probeCommand("ping\rsecond", at: path, timeout: 0.2) == nil)
+        #expect(transport.probeCommand("ping", at: path + "\0forged", timeout: 0.2) == nil)
     }
 }

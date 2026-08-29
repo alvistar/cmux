@@ -11,6 +11,17 @@ public let WorkstreamDefaultRingCapacity = 2_000
 public let WorkstreamDefaultInitialLoadLimit = 300
 public let WorkstreamDefaultHistoryPageSize = 300
 
+private enum WorkstreamStoreSecurityLimits {
+    static let maxRingCapacity = 10_000
+    static let maxLoadLimit = 2_000
+    static let maxJSONBytes = 4 * 1024 * 1024
+    static let maxTodoCount = 256
+    static let maxTodoIDBytes = 256
+    static let maxTodoTextBytes = 16 * 1024
+    static let maxReasonBytes = 64 * 1024
+    static let maxPendingPersistenceItems = 256
+}
+
 /// Main-actor `@Observable` store that holds the Feed state.
 ///
 /// One instance per cmux process. All windows observe it through the
@@ -41,6 +52,11 @@ public final class WorkstreamStore {
     private let clock: @Sendable () -> Date
     private let titleProvider: (WorkstreamEvent) -> String?
     private var oldestLoadedPersistenceOffset: UInt64?
+    /// One draining task replaces one unbounded task per incoming event.
+    /// Persistence is best-effort, so once this queue is full the newest
+    /// telemetry row is kept in memory but is not written to disk.
+    private var pendingPersistenceItems: [WorkstreamItem] = []
+    private var persistenceDrainTask: Task<Void, Never>?
 
     /// Last known conversational context for each workstream. Tool hooks
     /// usually arrive without the surrounding user prompt, so the store
@@ -68,9 +84,9 @@ public final class WorkstreamStore {
     ) {
         self.transport = transport
         self.persistence = persistence
-        self.ringCapacity = ringCapacity
-        self.initialLoadLimit = initialLoadLimit
-        self.historyPageSize = historyPageSize
+        self.ringCapacity = min(max(1, ringCapacity), WorkstreamStoreSecurityLimits.maxRingCapacity)
+        self.initialLoadLimit = min(max(0, initialLoadLimit), WorkstreamStoreSecurityLimits.maxLoadLimit)
+        self.historyPageSize = min(max(1, historyPageSize), WorkstreamStoreSecurityLimits.maxLoadLimit)
         self.clock = clock
         self.titleProvider = titleProvider
     }
@@ -119,6 +135,7 @@ public final class WorkstreamStore {
         let olderItems = page.items.filter { !existingIds.contains($0.id) }
         if !olderItems.isEmpty {
             items.insert(contentsOf: olderItems, at: 0)
+            trimToRingCapacity()
         }
         self.oldestLoadedPersistenceOffset = page.startOffset ?? oldestLoadedPersistenceOffset
         hasMorePersistedItems = page.hasMoreBefore
@@ -135,9 +152,7 @@ public final class WorkstreamStore {
         insert(item)
         updateContextIndex(with: item)
         if let persistence {
-            Task { [persistence, item] in
-                try? await persistence.append(item)
-            }
+            enqueuePersistence(item, persistence: persistence)
         }
     }
 
@@ -187,9 +202,37 @@ public final class WorkstreamStore {
 
     private func insert(_ item: WorkstreamItem) {
         items.append(item)
-        if items.count > ringCapacity {
-            let overflow = items.count - ringCapacity
-            items.removeFirst(overflow)
+        trimToRingCapacity()
+    }
+
+    private func enqueuePersistence(_ item: WorkstreamItem, persistence: WorkstreamPersistence) {
+        guard pendingPersistenceItems.count < WorkstreamStoreSecurityLimits.maxPendingPersistenceItems else {
+            return
+        }
+        pendingPersistenceItems.append(item)
+        guard persistenceDrainTask == nil else { return }
+        persistenceDrainTask = Task { [weak self, persistence] in
+            guard let self else { return }
+            while let next = self.dequeuePersistenceItem() {
+                try? await persistence.append(next)
+            }
+            self.persistenceDrainTask = nil
+        }
+    }
+
+    private func dequeuePersistenceItem() -> WorkstreamItem? {
+        guard !pendingPersistenceItems.isEmpty else { return nil }
+        return pendingPersistenceItems.removeFirst()
+    }
+
+    private func trimToRingCapacity() {
+        guard items.count > ringCapacity else { return }
+        let overflow = items.count - ringCapacity
+        let evictedWorkstreamIDs = Set(items.prefix(overflow).map(\.workstreamId))
+        items.removeFirst(overflow)
+        for workstreamID in evictedWorkstreamIDs
+        where !items.contains(where: { $0.workstreamId == workstreamID }) {
+            lastContextByWorkstream.removeValue(forKey: workstreamID)
         }
     }
 
@@ -360,18 +403,24 @@ public final class WorkstreamStore {
     }
 
     private static func jsonObject(from json: String?) -> Any? {
-        guard let json, let data = json.data(using: .utf8) else { return nil }
+        guard let json,
+              json.utf8.count <= WorkstreamStoreSecurityLimits.maxJSONBytes,
+              let data = json.data(using: .utf8),
+              WorkstreamJSONGuard.isBounded(
+                data,
+                maximumBytes: WorkstreamStoreSecurityLimits.maxJSONBytes
+              ) else { return nil }
         return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     }
 
     private static func promptText(from json: String?) -> String {
         if let dict = jsonObject(from: json) as? [String: Any] {
-            return (dict["prompt"] as? String)
-                ?? (dict["text"] as? String)
-                ?? (dict["message"] as? String)
+            return boundedText((dict["prompt"] as? String), maxBytes: WorkstreamContextSecurityLimits.maxStringBytes)
+                ?? boundedText((dict["text"] as? String), maxBytes: WorkstreamContextSecurityLimits.maxStringBytes)
+                ?? boundedText((dict["message"] as? String), maxBytes: WorkstreamContextSecurityLimits.maxStringBytes)
                 ?? ""
         }
-        return json ?? ""
+        return boundedText(json, maxBytes: WorkstreamContextSecurityLimits.maxStringBytes) ?? ""
     }
 
     private func rebuildContextIndex() {
@@ -437,9 +486,9 @@ public final class WorkstreamStore {
 
     private static func stopReason(from json: String?) -> String? {
         if let dict = jsonObject(from: json) as? [String: Any] {
-            return (dict["reason"] as? String)
-                ?? (dict["message"] as? String)
-                ?? (dict["cause"] as? String)
+            return boundedText((dict["reason"] as? String), maxBytes: WorkstreamStoreSecurityLimits.maxReasonBytes)
+                ?? boundedText((dict["message"] as? String), maxBytes: WorkstreamStoreSecurityLimits.maxReasonBytes)
+                ?? boundedText((dict["cause"] as? String), maxBytes: WorkstreamStoreSecurityLimits.maxReasonBytes)
         }
         return nil
     }
@@ -451,11 +500,11 @@ public final class WorkstreamStore {
         } else {
             rawTodos = jsonObject(from: json) as? [Any] ?? []
         }
-        return rawTodos.enumerated().compactMap { idx, raw in
+        return rawTodos.prefix(WorkstreamStoreSecurityLimits.maxTodoCount).enumerated().compactMap { idx, raw in
             guard let dict = raw as? [String: Any] else { return nil }
-            let content = (dict["content"] as? String)
-                ?? (dict["text"] as? String)
-                ?? (dict["title"] as? String)
+            let content = boundedText((dict["content"] as? String), maxBytes: WorkstreamStoreSecurityLimits.maxTodoTextBytes)
+                ?? boundedText((dict["text"] as? String), maxBytes: WorkstreamStoreSecurityLimits.maxTodoTextBytes)
+                ?? boundedText((dict["title"] as? String), maxBytes: WorkstreamStoreSecurityLimits.maxTodoTextBytes)
                 ?? ""
             guard !content.isEmpty else { return nil }
             let rawState = (dict["state"] as? String)
@@ -471,10 +520,27 @@ public final class WorkstreamStore {
                 state = .pending
             }
             return WorkstreamTaskTodo(
-                id: (dict["id"] as? String) ?? "todo\(idx)",
+                id: boundedText(
+                    (dict["id"] as? String),
+                    maxBytes: WorkstreamStoreSecurityLimits.maxTodoIDBytes
+                ) ?? "todo\(idx)",
                 content: content,
                 state: state
             )
         }
+    }
+
+    private static func boundedText(_ value: String?, maxBytes: Int) -> String? {
+        guard let value,
+              !value.unicodeScalars.contains(where: { scalar in
+                  CharacterSet.controlCharacters.contains(scalar)
+                      && scalar.value != 0x09
+                      && scalar.value != 0x0A
+                      && scalar.value != 0x0D
+              }) else {
+            return nil
+        }
+        let bounded = WorkstreamContextSecurityLimits.boundedTrimmed(value, maxBytes: maxBytes)
+        return bounded.isEmpty ? nil : bounded
     }
 }

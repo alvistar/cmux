@@ -114,21 +114,21 @@ public struct AgentChatProseScreenExtractor: Sendable {
     static func statusLineIndex(in rows: [String]) -> Int? {
         // Tier 1: the spinner line carrying an elapsed timer and throughput,
         // directly above the answer once tokens start (`✻ … (3s · ↓ 1 tokens)`).
-        for index in stride(from: rows.count - 1, through: 0, by: -1) {
+        for index in rows.indices.reversed() {
             if isTimerStatusLine(rows[index]) { return index }
         }
         // Tier 2: the gerund spinner line before the timer appears
         // (`✻ Nebulizing… ` during the first seconds), matched by its leading
         // animated glyph + the trailing ellipsis so the post-turn `Brewed for 3s`
         // summary (no ellipsis) is excluded.
-        for index in stride(from: rows.count - 1, through: 0, by: -1) {
+        for index in rows.indices.reversed() {
             if isGerundWorkingLine(rows[index]) { return index }
         }
         // Tier 3: an explicit interrupt hint *on the working line itself*
         // (Codex's `Working (3s • Esc to interrupt)`). The persistent Claude mode
         // bar also carries that phrase but sits below the input box, so the footer
         // form is excluded — anchoring there would fold in the input box chrome.
-        for index in stride(from: rows.count - 1, through: 0, by: -1) {
+        for index in rows.indices.reversed() {
             if isInterruptHintLine(rows[index]), !isModeFooterLine(rows[index]) { return index }
         }
         return nil

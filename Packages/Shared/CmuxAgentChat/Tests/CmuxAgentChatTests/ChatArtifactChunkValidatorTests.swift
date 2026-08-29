@@ -70,6 +70,26 @@ struct ChatArtifactChunkValidatorTests {
                 eof: true
             ))
         }
+
+        var reversedRangeValidator = ChatArtifactChunkValidator()
+        #expect(throws: ChatArtifactError.invalidResponse) {
+            try reversedRangeValidator.receive(ChatArtifactChunk(
+                data: Data(),
+                offset: 2,
+                totalSize: 1,
+                eof: true
+            ))
+        }
+
+        var overflowingRangeValidator = ChatArtifactChunkValidator()
+        #expect(throws: ChatArtifactError.invalidResponse) {
+            try overflowingRangeValidator.receive(ChatArtifactChunk(
+                data: Data([0x01]),
+                offset: Int64.max,
+                totalSize: Int64.max,
+                eof: false
+            ))
+        }
     }
 
     @Test

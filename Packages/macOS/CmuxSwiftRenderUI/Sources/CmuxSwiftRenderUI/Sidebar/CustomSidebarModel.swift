@@ -45,8 +45,8 @@ public final class CustomSidebarModel {
     private var watcher: FileWatcher?
     private var reloadObserver: NSObjectProtocol?
 
-    /// The interpreter the source is rendered through. Defaults to the
-    /// in-process implementation; the app injects an out-of-process,
+    /// The interpreter the source is rendered through. The package defaults
+    /// to the in-process implementation for API compatibility; the app injects an out-of-process,
     /// crash-isolating ``SidebarInterpreting`` so an interpreter fault from an
     /// untrusted sidebar can't take down the host.
     private let interpreter: any SidebarInterpreting
@@ -138,6 +138,11 @@ public final class CustomSidebarModel {
 
     private func startWatcher() {
         let path = fileURL.path
+        guard fileURL.isFileURL,
+              SidebarSecurityLimits.isSafeAbsolutePath(path) else {
+            watchedPath = nil
+            return
+        }
         guard watchedPath != path else { return }
         stopWatcher()
         watchedPath = path
@@ -171,14 +176,17 @@ public final class CustomSidebarModel {
             if watchTask != nil || watchedPath != nil { startWatcher() }
         }
         fileURL = preferredFileURL()
-        guard fileManager.fileExists(atPath: fileURL.path) else {
+        // Keep the same no-follow check used by extension selection. A plain
+        // `fileExists` call follows a swapped symlink and could make the
+        // loader inspect a file outside the selected sidebar directory.
+        guard isUsableSidebarFile(fileURL) else {
             state = .missing
             return
         }
         let ext = fileURL.pathExtension.lowercased()
         if ext == "js" {
             do {
-                state = .jsSource(try String(contentsOf: fileURL, encoding: .utf8))
+                state = .jsSource(try SidebarBoundedFileReader.string(from: fileURL, fileManager: fileManager))
             } catch {
                 state = .failed(CustomSidebarValidator().describe(error))
             }
@@ -186,15 +194,15 @@ public final class CustomSidebarModel {
         }
         if ext == "swift" {
             do {
-                state = .swiftSource(try String(contentsOf: fileURL, encoding: .utf8))
+                state = .swiftSource(try SidebarBoundedFileReader.string(from: fileURL, fileManager: fileManager))
             } catch {
                 state = .failed(CustomSidebarValidator().describe(error))
             }
             return
         }
         do {
-            let data = try Data(contentsOf: fileURL)
-            let document = try JSONDecoder().decode(DSLDocument.self, from: data)
+            let data = try SidebarBoundedFileReader.data(from: fileURL, fileManager: fileManager)
+            let document = try DSLDocument.decodeValidated(from: data)
             state = .json(document)
         } catch {
             state = .failed(CustomSidebarValidator().describe(error))
@@ -203,20 +211,53 @@ public final class CustomSidebarModel {
 
     private func preferredFileURL() -> URL {
         let jsURL = directoryURL.appendingPathComponent("\(sidebarName).js")
-        if fileManager.fileExists(atPath: jsURL.path) {
+        if isUsableSidebarFile(jsURL) {
             return jsURL
         }
 
         let swiftURL = directoryURL.appendingPathComponent("\(sidebarName).swift")
-        if fileManager.fileExists(atPath: swiftURL.path) {
+        if isUsableSidebarFile(swiftURL) {
             return swiftURL
         }
 
         let jsonURL = directoryURL.appendingPathComponent("\(sidebarName).json")
-        if fileManager.fileExists(atPath: jsonURL.path) {
+        if isUsableSidebarFile(jsonURL) {
             return jsonURL
         }
 
         return fileURL
+    }
+
+    /// Resolve only a regular, non-symlink source. `fileExists` follows a
+    /// symlink, which could make a hostile higher-priority file shadow a safe
+    /// sidebar or redirect the loader outside the selected directory. The
+    /// bounded reader repeats the check at open time, but filtering here also
+    /// lets the resolver fall back to the next safe extension.
+    private func isUsableSidebarFile(_ url: URL) -> Bool {
+        guard url.isFileURL,
+              SidebarSecurityLimits.isSafeAbsolutePath(url.path),
+              ["js", "swift", "json"].contains(url.pathExtension.lowercased()),
+              url.deletingPathExtension().lastPathComponent == sidebarName,
+              url.deletingLastPathComponent().standardizedFileURL.path
+                  == directoryURL.standardizedFileURL.path,
+              let values = try? url.resourceValues(
+                  forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+              ),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true else {
+            return false
+        }
+        let parent = url.deletingLastPathComponent()
+        guard let parentValues = try? parent.resourceValues(
+            forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+        ),
+        parentValues.isDirectory == true,
+        parentValues.isSymbolicLink != true else {
+            return false
+        }
+        // A race can remove the file after this check. The bounded reader
+        // handles that as a normal load failure, so do not follow the path a
+        // second time with `fileExists` here.
+        return true
     }
 }

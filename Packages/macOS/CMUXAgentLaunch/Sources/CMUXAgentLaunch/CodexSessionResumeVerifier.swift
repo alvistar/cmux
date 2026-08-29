@@ -1,5 +1,8 @@
 import Foundation
 import SQLite3
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// Verifies exact Codex resume identifiers against `state_5.sqlite` and rollout
 /// JSONL files under the effective CODEX_HOME.
@@ -96,26 +99,31 @@ public struct CodexSessionResumeVerifier: Sendable {
     ) -> [CodexSessionResumeVerification] {
         guard !requests.isEmpty else { return [] }
         let home = expandedPath(codexHome)
-        let databasePath = URL(fileURLWithPath: home, isDirectory: true)
-            .appendingPathComponent("state_5.sqlite", isDirectory: false)
-            .path
-
         let verificationRequests = requests.prefix(
             CodexSessionResumeVerificationLimits.maximumBatchRequests
         ).map { request in
             CodexSessionResumeVerificationRequest(
-                sessionId: normalized(request.sessionId) ?? "",
-                transcriptPath: normalized(request.transcriptPath)
+                sessionId: normalizedSessionID(request.sessionId) ?? "",
+                transcriptPath: normalizedPath(request.transcriptPath)
             )
         }
+        guard Self.isSafeAbsolutePath(home) else {
+            return verificationRequests.map { request in
+                request.sessionId.isEmpty ? .missing : .unavailable
+            }
+        }
+        let databasePath = URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent("state_5.sqlite", isDirectory: false)
+            .path
         var results = Array(
             repeating: CodexSessionResumeVerification.missing,
             count: verificationRequests.count
         )
         // A missing database is the only state in which the legacy rollout
-        // tree is authoritative. Resolve hook transcripts first, then perform
-        // one bounded walk for every remaining identifier.
-        guard fileManager.fileExists(atPath: databasePath) else {
+        // tree is authoritative. An unsafe existing entry, such as a
+        // symlink, is inconclusive and must not silently switch to the weaker
+        // legacy authority.
+        guard Self.pathEntryExists(databasePath, fileManager: fileManager) else {
             var unresolvedSessionIDs = Set<String>()
             for (index, request) in verificationRequests.enumerated() {
                 guard !request.sessionId.isEmpty else { continue }
@@ -155,6 +163,13 @@ public struct CodexSessionResumeVerifier: Sendable {
                         results[index] = .unavailable
                     }
                 }
+            }
+            return results
+        }
+
+        guard Self.isUsableDatabaseFile(databasePath, fileManager: fileManager) else {
+            for index in verificationRequests.indices where !verificationRequests[index].sessionId.isEmpty {
+                results[index] = .unavailable
             }
             return results
         }
@@ -266,7 +281,7 @@ public struct CodexSessionResumeVerifier: Sendable {
         fileManager: FileManager
     ) -> [String: IndexLookup]? {
         guard !sessionIDs.isEmpty else { return [:] }
-        guard fileManager.fileExists(atPath: databasePath) else { return nil }
+        guard Self.isUsableDatabaseFile(databasePath, fileManager: fileManager) else { return nil }
 
         var database: OpaquePointer?
         guard sqlite3_open_v2(
@@ -356,8 +371,19 @@ public struct CodexSessionResumeVerifier: Sendable {
             } else {
                 threadSource = nil
             }
+            // The SQLite index is authoritative only for rollouts inside the
+            // selected CODEX_HOME. An attacker-controlled database must not
+            // turn resume verification into an arbitrary file read.
+            guard let rolloutPath = resolvePath(
+                rawPath,
+                relativeTo: codexHome,
+                requireWithinBase: true
+            ) else {
+                results[sessionID] = .unavailable
+                continue
+            }
             results[sessionID] = .found(IndexedThread(
-                rolloutPath: resolvePath(rawPath, relativeTo: codexHome),
+                rolloutPath: rolloutPath,
                 indexedSource: indexedSource,
                 threadSource: threadSource
             ))
@@ -372,7 +398,11 @@ public struct CodexSessionResumeVerifier: Sendable {
         fileManager: FileManager,
         readBudget: inout CodexSessionResumeVerificationLimits
     ) -> CodexSessionResumeEvidence? {
-        let resolvedPath = resolvePath(path, relativeTo: codexHome)
+        // Hook-provided transcript paths may be custom absolute paths, so keep
+        // that compatibility. The indexed path above is the stricter case.
+        guard let resolvedPath = resolvePath(path, relativeTo: codexHome) else {
+            return nil
+        }
         switch legacyRolloutScanner.readRollout(
             atPath: resolvedPath,
             fileManager: fileManager,
@@ -439,11 +469,31 @@ public struct CodexSessionResumeVerifier: Sendable {
         )
     }
 
-    private func resolvePath(_ rawPath: String, relativeTo base: String) -> String {
+    private func resolvePath(
+        _ rawPath: String,
+        relativeTo base: String,
+        requireWithinBase: Bool = false
+    ) -> String? {
+        guard let rawPath = normalizedPath(rawPath),
+              Self.isSafeAbsolutePath(base) else {
+            return nil
+        }
         let expanded = (rawPath as NSString).expandingTildeInPath
-        if expanded.hasPrefix("/") { return (expanded as NSString).standardizingPath }
-        return URL(fileURLWithPath: expanded, relativeTo: URL(fileURLWithPath: base, isDirectory: true))
-            .standardizedFileURL.path
+        let resolved = expanded.hasPrefix("/")
+            ? (expanded as NSString).standardizingPath
+            : URL(fileURLWithPath: expanded, relativeTo: URL(fileURLWithPath: base, isDirectory: true))
+                .standardizedFileURL.path
+        guard Self.isSafeAbsolutePath(resolved),
+              URL(fileURLWithPath: resolved).pathExtension.lowercased() == "jsonl" else {
+            return nil
+        }
+        if requireWithinBase {
+            let normalizedBase = (base as NSString).standardizingPath
+            guard resolved == normalizedBase || resolved.hasPrefix(normalizedBase + "/") else {
+                return nil
+            }
+        }
+        return resolved
     }
 
     private func expandedPath(_ rawPath: String) -> String {
@@ -451,8 +501,81 @@ public struct CodexSessionResumeVerifier: Sendable {
         return (expanded as NSString).standardizingPath
     }
 
+    private static func isSafeAbsolutePath(_ value: String) -> Bool {
+        !value.isEmpty
+            && value.hasPrefix("/")
+            && value.utf8.count <= CodexSessionResumeVerificationLimits.maximumPathBytes
+            && !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+    }
+
+    /// Checks the directory entry itself, without following a symlink. A
+    /// symlinked database is not equivalent to a missing database: accepting
+    /// legacy evidence in that case would let an attacker redirect the
+    /// authoritative store between the existence check and SQLite open.
+    private static func pathEntryExists(_ path: String, fileManager: FileManager) -> Bool {
+#if canImport(Darwin)
+        var info = stat()
+        return lstat(path, &info) == 0
+#else
+        guard fileManager.fileExists(atPath: path) else {
+            return (try? fileManager.destinationOfSymbolicLink(atPath: path)) != nil
+        }
+        return true
+#endif
+    }
+
+    /// Requires a bounded, regular, non-symlink database entry before opening
+    /// SQLite. The descriptor can still be replaced after this check, so the
+    /// caller treats any SQLite failure as unavailable.
+    private static func isUsableDatabaseFile(_ path: String, fileManager: FileManager) -> Bool {
+        guard isSafeAbsolutePath(path), pathEntryExists(path, fileManager: fileManager) else {
+            return false
+        }
+#if canImport(Darwin)
+        var info = stat()
+        guard lstat(path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0 else {
+            return false
+        }
+        return true
+#else
+        guard let attributes = try? fileManager.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber,
+              size.int64Value > 0,
+              let values = try? URL(fileURLWithPath: path).resourceValues(
+                  forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+              ) else {
+            return false
+        }
+        return values.isRegularFile == true && values.isSymbolicLink != true
+#endif
+    }
+
+    private func normalizedSessionID(_ value: String?) -> String? {
+        guard let value = normalized(value),
+              value.utf8.count <= CodexSessionResumeVerificationLimits.maximumSessionIdentifierBytes,
+              !value.unicodeScalars.contains(where: { $0 == "/" || $0 == "\\" }) else {
+            return nil
+        }
+        return value
+    }
+
+    private func normalizedPath(_ value: String?) -> String? {
+        guard let value = normalized(value),
+              value.utf8.count <= CodexSessionResumeVerificationLimits.maximumPathBytes,
+              !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return value
+    }
+
     private func normalized(_ value: String?) -> String? {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty,
+              value.utf8.count <= CodexSessionResumeVerificationLimits.maximumPathBytes,
+              !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             return nil
         }
         return value

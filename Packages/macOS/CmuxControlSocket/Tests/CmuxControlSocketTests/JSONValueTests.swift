@@ -50,6 +50,23 @@ struct JSONValueTests {
         #expect(JSONValue(foundationObject: [Date()] as [Any]) == nil)
     }
 
+    @Test func rejectsCyclicFoundationCollections() {
+        #expect(JSONValue(foundationObject: []) == .array([]))
+
+        let array = NSMutableArray()
+        array.add(array)
+        #expect(JSONValue(foundationObject: array) == nil)
+
+        let dictionary = NSMutableDictionary()
+        dictionary["self"] = dictionary
+        #expect(JSONValue(foundationObject: dictionary) == nil)
+    }
+
+    @Test func rejectsNonFiniteFoundationNumbers() {
+        #expect(JSONValue(foundationObject: NSNumber(value: Double.nan)) == nil)
+        #expect(JSONValue(foundationObject: NSNumber(value: Double.infinity)) == nil)
+    }
+
     @Test func unsignedNumbersBeyondInt64RetainDecimalText() {
         #expect(JSONValue(foundationObject: NSNumber(value: UInt64.max)) == .decimal(String(UInt64.max)))
         #expect(JSONValue(foundationObject: NSNumber(value: UInt64(Int64.max))) == .int(Int64.max))

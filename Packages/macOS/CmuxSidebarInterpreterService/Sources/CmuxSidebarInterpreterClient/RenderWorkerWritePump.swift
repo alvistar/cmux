@@ -49,11 +49,7 @@ final class RenderWorkerWritePump: @unchecked Sendable {
         writeTimeout: Duration = .seconds(3)
     ) {
         self.channel = channel
-        let components = writeTimeout.components
-        self.writeTimeout = max(
-            0.001,
-            Double(components.seconds) + Double(components.attoseconds) / 1e18
-        )
+        self.writeTimeout = RenderWorkerDeadline.timeInterval(writeTimeout)
         writerQueue = DispatchQueue(
             label: "com.cmuxterm.sidebar-render-writer.\(generation)",
             qos: .userInitiated
@@ -78,7 +74,8 @@ final class RenderWorkerWritePump: @unchecked Sendable {
             guard !cancelled, !failed else { return }
 
             let outbound = coalescedOutboundLocked(outbound)
-            guard retainedMessageCount < Self.maximumRetainedMessageCount,
+            guard outbound.data.count <= Self.maximumRetainedBytes,
+                  retainedMessageCount < Self.maximumRetainedMessageCount,
                   retainedByteCount <= Self.maximumRetainedBytes - outbound.data.count else {
                 failed = true
                 pending.removeAll(keepingCapacity: false)
@@ -168,21 +165,19 @@ final class RenderWorkerWritePump: @unchecked Sendable {
             self?.writeDeadlineExpired(scheduled)
         }
 
-        let shouldStart = stateLock.withLock {
-            guard activeWriteToken == scheduled.token, !cancelled, !failed else {
-                return false
-            }
-            writeDeadline?.cancel()
-            writeDeadline = timer
-            return true
-        }
-
-        timer.activate()
-        guard shouldStart else {
+        // Keep the liveness check, timer activation, and writer enqueue in one
+        // critical section. Without this, cancel() can cancel the newly-made
+        // source after the check but before activate(), then the stale write
+        // still starts against a torn-down worker descriptor.
+        stateLock.lock()
+        guard activeWriteToken == scheduled.token, !cancelled, !failed else {
+            stateLock.unlock()
             timer.cancel()
             return
         }
-
+        writeDeadline?.cancel()
+        writeDeadline = timer
+        timer.activate()
         writerQueue.async { [weak self, channel] in
             let succeeded: Bool
             do {
@@ -193,6 +188,7 @@ final class RenderWorkerWritePump: @unchecked Sendable {
             }
             self?.finishedWrite(scheduled, succeeded: succeeded)
         }
+        stateLock.unlock()
     }
 
     private func finishedWrite(
@@ -233,6 +229,7 @@ final class RenderWorkerWritePump: @unchecked Sendable {
     }
 
     private func writeDeadlineExpired(_ expired: ScheduledWrite) {
+        var timerToCancel: DispatchSourceTimer?
         let shouldFail = stateLock.withLock {
             guard activeWriteToken == expired.token, !cancelled, !failed else {
                 return false
@@ -241,9 +238,11 @@ final class RenderWorkerWritePump: @unchecked Sendable {
             pending.removeAll(keepingCapacity: false)
             retainedMessageCount = 1
             retainedByteCount = activeWriteByteCount
+            timerToCancel = writeDeadline
             writeDeadline = nil
             return true
         }
+        timerToCancel?.cancel()
         if shouldFail {
             expired.onFailure()
         }

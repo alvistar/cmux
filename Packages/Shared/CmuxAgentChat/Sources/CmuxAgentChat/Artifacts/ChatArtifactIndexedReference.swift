@@ -55,7 +55,12 @@ public struct ChatArtifactIndexedReference: Sendable, Equatable, Codable, Identi
                 let provenance: ChatArtifactProvenance = Self.isFileMutationTool(toolUse.toolName)
                     ? .created
                     : .referenced
-                structuredOccurrences = (toolUse.referencedPaths ?? []).map { ($0, provenance) }
+                // Parser output is already capped, but this public API also
+                // accepts caller-built messages. Do not copy an attacker-sized
+                // reference array before the de-duplicating budget can run.
+                structuredOccurrences = (toolUse.referencedPaths ?? [])
+                    .prefix(ChatArtifactSecurityLimits.maxReferencesPerBatch)
+                    .map { ($0, provenance) }
                 if let output = toolUse.output {
                     textOccurrences = detector.paths(in: output)
                 }
@@ -97,7 +102,10 @@ public struct ChatArtifactIndexedReference: Sendable, Equatable, Codable, Identi
                 )
             }
         }
-        for reference in supplementalReferences {
+        // Supplemental references can come from a parser extension or a
+        // caller-built message. Bound the iteration before path
+        // canonicalization and dictionary growth.
+        for reference in supplementalReferences.prefix(ChatArtifactSecurityLimits.maxReferencesPerBatch) {
             let path: String?
             if ChatArtifactPathNormalizer.isAbsoluteFreeTextCandidate(reference.path) {
                 path = normalizer.freeTextPath(reference.path)
@@ -125,11 +133,25 @@ public struct ChatArtifactIndexedReference: Sendable, Equatable, Codable, Identi
         canonicalPathByLexicalPath: inout [String: String],
         into byPath: inout [String: ChatArtifactIndexedReference]
     ) {
+        guard path.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
+              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return
+        }
         let canonicalPath: String
         if let cached = canonicalPathByLexicalPath[path] {
             canonicalPath = cached
         } else {
+            // Once the gallery reaches its cap, do not invoke a filesystem
+            // canonicalizer for attacker-supplied new spellings. Existing
+            // cached paths still receive provenance and sequence updates.
+            guard byPath.count < ChatArtifactSecurityLimits.maxIndexedReferences else {
+                return
+            }
             canonicalPath = canonicalizer.canonicalPathKey(for: path)
+            guard canonicalPath.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
+                  !canonicalPath.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                return
+            }
             canonicalPathByLexicalPath[path] = canonicalPath
         }
         let previous = byPath[canonicalPath]

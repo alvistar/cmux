@@ -14,6 +14,10 @@ public struct CodexSessionResumeVerificationLimits: Sendable {
     public static let maximumRolloutBytes = 8 * 1024 * 1024
     /// Maximum leading JSONL lines inspected in any one rollout.
     public static let maximumRolloutLines = 32
+    /// Maximum bytes for a path crossing the resume-verification boundary.
+    public static let maximumPathBytes = 4 * 1024
+    /// Maximum bytes for a Codex session identifier used as a lookup key.
+    public static let maximumSessionIdentifierBytes = 256
 
     /// Remaining aggregate rollout bytes in this budget.
     public private(set) var remainingBytes: Int

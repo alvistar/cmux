@@ -1,3 +1,5 @@
+import Foundation
+
 /// A strongly-typed handle to a secret string persisted in its own private file.
 ///
 /// `SecretFileKey` is the third key flavor in ``CmuxSettings``, alongside
@@ -43,8 +45,10 @@ public struct SecretFileKey: Sendable, Equatable {
                 && !fileName.contains("/")
                 && !fileName.contains("\\")
                 && fileName != "."
-                && !fileName.contains(".."),
-            "SecretFileKey.fileName must be a bare file name without path separators or '..': \(fileName)"
+                && !fileName.contains("..")
+                && fileName.utf8.count <= 255
+                && !fileName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+            "SecretFileKey.fileName must be a bounded bare file name without path separators, controls, or '..'"
         )
         self.id = id
         self.fileName = fileName

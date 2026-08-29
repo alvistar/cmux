@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// Performs the bounded legacy rollout inspection shared by Codex verification
 /// requests. The scanner has no retained state; one instance can be reused for
@@ -7,6 +10,10 @@ struct CodexLegacyRolloutScanner: Sendable {
     private static let maximumFallbackCandidates = 512
     private static let maximumMatchingCandidates = 32
     private static let maximumScannedEntries = 8_192
+    private static let maximumJSONLineBytes = 256 * 1024
+    private static let maximumJSONDepth = 64
+    private static let maximumJSONTokens = 100_000
+    private static let maximumMarkerNodes = 8_192
 
     enum RolloutRead {
         case metadata(SessionMetadata)
@@ -34,14 +41,16 @@ struct CodexLegacyRolloutScanner: Sendable {
         guard readBudget.hasRemainingBytes else {
             return (found: [:], sawUnavailable: true)
         }
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: sessionsRoot.path, isDirectory: &isDirectory) else {
-            return (found: [:], sawUnavailable: false)
-        }
-        guard isDirectory.boolValue,
+        guard sessionsRoot.isFileURL,
+              Self.isSafeDirectoryPath(sessionsRoot.path),
+              let rootValues = try? sessionsRoot.resourceValues(
+                  forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+              ),
+              rootValues.isDirectory == true,
+              rootValues.isSymbolicLink != true,
               let enumerator = fileManager.enumerator(
                   at: sessionsRoot,
-                  includingPropertiesForKeys: [.isRegularFileKey],
+                  includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey],
                   options: [.skipsHiddenFiles]
               ) else {
             return (found: [:], sawUnavailable: true)
@@ -63,7 +72,16 @@ struct CodexLegacyRolloutScanner: Sendable {
                 sawUnavailable = true
                 break
             }
-            guard item.pathExtension.lowercased() == "jsonl" else { continue }
+            guard item.isFileURL,
+                  Self.isSafeRolloutPath(item.path),
+                  let values = try? item.resourceValues(
+                      forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
+                  ) else { continue }
+            if values.isSymbolicLink == true || values.isDirectory == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
             let matchingSessionIDs = matchingSessionIDs(
                 in: item.lastPathComponent,
                 requested: sessionIDs
@@ -206,8 +224,7 @@ struct CodexLegacyRolloutScanner: Sendable {
         fileWasTruncated: Bool,
         readBudget: inout CodexSessionResumeVerificationLimits
     ) -> RolloutRead {
-        guard regularNonEmptyFileExists(atPath: path, fileManager: fileManager),
-              let handle = FileHandle(forReadingAtPath: path) else {
+        guard let handle = openRegularNonEmptyFile(atPath: path, fileManager: fileManager) else {
             return .unavailable
         }
         defer { try? handle.close() }
@@ -252,17 +269,29 @@ struct CodexLegacyRolloutScanner: Sendable {
 
     func sourceContainsMarker(_ marker: String, in value: Any?) -> Bool {
         let normalizedMarker = marker.lowercased()
-        if let string = value as? String {
-            return string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedMarker
-        }
-        if let dictionary = value as? [String: Any] {
-            for (key, child) in dictionary {
-                if key.lowercased() == normalizedMarker || sourceContainsMarker(marker, in: child) {
+        guard !normalizedMarker.isEmpty, let value else { return false }
+        var pending: [(value: Any, depth: Int)] = [(value, 0)]
+        var visitedNodes = 0
+        while let entry = pending.popLast() {
+            visitedNodes += 1
+            guard visitedNodes <= Self.maximumMarkerNodes,
+                  entry.depth <= Self.maximumJSONDepth else { return false }
+            if let string = entry.value as? String {
+                if string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedMarker {
                     return true
                 }
+                continue
             }
-        } else if let array = value as? [Any] {
-            return array.contains { sourceContainsMarker(marker, in: $0) }
+            if let dictionary = entry.value as? [String: Any] {
+                guard dictionary.count <= Self.maximumMarkerNodes else { return false }
+                for (key, child) in dictionary {
+                    if key.lowercased() == normalizedMarker { return true }
+                    pending.append((child, entry.depth + 1))
+                }
+            } else if let array = entry.value as? [Any] {
+                guard array.count <= Self.maximumMarkerNodes else { return false }
+                pending.append(contentsOf: array.map { ($0, entry.depth + 1) })
+            }
         }
         return false
     }
@@ -306,15 +335,105 @@ struct CodexLegacyRolloutScanner: Sendable {
     }
 
     private func jsonObject(_ data: Data) -> [String: Any]? {
-        guard !data.isEmpty else { return nil }
+        guard !data.isEmpty,
+              data.count <= Self.maximumJSONLineBytes,
+              isBoundedJSON(data) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    private func regularNonEmptyFileExists(atPath path: String, fileManager: FileManager) -> Bool {
-        guard let attributes = try? fileManager.attributesOfItem(atPath: path),
+    private func openRegularNonEmptyFile(atPath path: String, fileManager: FileManager) -> FileHandle? {
+        guard Self.isSafeRolloutPath(path),
+              let attributes = try? fileManager.attributesOfItem(atPath: path),
               attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber else { return false }
-        return size.int64Value > 0
+              let size = attributes[.size] as? NSNumber,
+              size.int64Value > 0 else { return nil }
+#if canImport(Darwin)
+        let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else { return nil }
+        var info = stat()
+        guard Darwin.fstat(descriptor, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0 else {
+            Darwin.close(descriptor)
+            return nil
+        }
+        let flags = Darwin.fcntl(descriptor, F_GETFL, 0)
+        guard flags >= 0,
+              Darwin.fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) >= 0 else {
+            Darwin.close(descriptor)
+            return nil
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+#else
+        return FileHandle(forReadingAtPath: path)
+#endif
+    }
+
+    private static func isSafeDirectoryPath(_ path: String) -> Bool {
+        !path.isEmpty
+            && path.hasPrefix("/")
+            && path.utf8.count <= CodexSessionResumeVerificationLimits.maximumPathBytes
+            && !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+    }
+
+    private static func isSafeRolloutPath(_ path: String) -> Bool {
+        isSafeDirectoryPath(path)
+            && URL(fileURLWithPath: path).pathExtension.lowercased() == "jsonl"
+    }
+
+    private func isBoundedJSON(_ data: Data) -> Bool {
+        var stack: [UInt8] = []
+        var inString = false
+        var escaped = false
+        var unicodeDigits = 0
+        var tokens = 0
+        for byte in data {
+            if inString {
+                if unicodeDigits > 0 {
+                    guard Self.isHex(byte) else { return false }
+                    unicodeDigits -= 1
+                } else if escaped {
+                    guard byte == 0x75 || byte == 0x22 || byte == 0x5C || byte == 0x2F
+                        || byte == 0x62 || byte == 0x66 || byte == 0x6E || byte == 0x72 || byte == 0x74 else {
+                        return false
+                    }
+                    if byte == 0x75 { unicodeDigits = 4 }
+                    escaped = false
+                } else if byte == 0x5C {
+                    escaped = true
+                } else if byte == 0x22 {
+                    inString = false
+                } else {
+                    guard byte >= 0x20 else { return false }
+                }
+                continue
+            }
+            switch byte {
+            case 0x22:
+                inString = true
+            case 0x7B, 0x5B:
+                stack.append(byte)
+                guard stack.count <= Self.maximumJSONDepth else { return false }
+            case 0x7D, 0x5D:
+                guard let opener = stack.popLast(),
+                      (opener == 0x7B && byte == 0x7D) || (opener == 0x5B && byte == 0x5D) else {
+                    return false
+                }
+            case 0x20, 0x09, 0x0A, 0x0D:
+                continue
+            default:
+                break
+            }
+            tokens += 1
+            guard tokens <= Self.maximumJSONTokens else { return false }
+        }
+        return !inString && !escaped && unicodeDigits == 0 && stack.isEmpty
+    }
+
+    private static func isHex(_ byte: UInt8) -> Bool {
+        (byte >= 0x30 && byte <= 0x39)
+            || (byte >= 0x41 && byte <= 0x46)
+            || (byte >= 0x61 && byte <= 0x66)
     }
 
     private func normalized(_ value: String?) -> String? {

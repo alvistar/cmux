@@ -1,5 +1,72 @@
 import Foundation
 
+private enum WorkstreamPayloadSecurityLimits {
+    static let maxIdentifierBytes = 256
+    static let maxTextBytes = 64 * 1024
+    static let maxOptionTextBytes = 16 * 1024
+    static let maxQuestionCount = 256
+    static let maxOptionCount = 256
+    static let maxTodoCount = 256
+    static let maxToolInputBytes = 4 * 1024 * 1024
+
+    static func bounded(_ value: String?, maxBytes: Int) -> String? {
+        guard let value,
+              !value.unicodeScalars.contains(where: { scalar in
+                  CharacterSet.controlCharacters.contains(scalar)
+                      && scalar.value != 0x09
+                      && scalar.value != 0x0A
+                      && scalar.value != 0x0D
+              }) else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.utf8.count > maxBytes else { return trimmed }
+        var result = ""
+        result.reserveCapacity(maxBytes)
+        var used = 0
+        for scalar in trimmed.unicodeScalars {
+            let width = String(scalar).utf8.count
+            guard used + width <= maxBytes else { break }
+            result.unicodeScalars.append(scalar)
+            used += width
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    static func validate(
+        _ value: String?,
+        maxBytes: Int,
+        decoder: Decoder,
+        field: String,
+        required: Bool = false
+    ) throws -> String? {
+        guard let value else {
+            if required {
+                throw invalid(decoder, "missing \(field)")
+            }
+            return nil
+        }
+        guard value.utf8.count <= maxBytes,
+              !value.unicodeScalars.contains(where: { scalar in
+                  CharacterSet.controlCharacters.contains(scalar)
+                      && scalar.value != 0x09
+                      && scalar.value != 0x0A
+                      && scalar.value != 0x0D
+              }) else {
+            throw invalid(decoder, "invalid \(field)")
+        }
+        if required, value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw invalid(decoder, "empty \(field)")
+        }
+        return value
+    }
+
+    static func invalid(_ decoder: Decoder, _ description: String) -> DecodingError {
+        DecodingError.dataCorrupted(
+            DecodingError.Context(codingPath: decoder.codingPath, debugDescription: description)
+        )
+    }
+}
+
 /// Inline permission decision modes the user can pick on a
 /// `.permissionRequest` item. Wire format uses the lowercase raw values.
 public enum WorkstreamPermissionMode: String, Codable, Sendable, Equatable, CaseIterable {
@@ -29,9 +96,49 @@ public struct WorkstreamQuestionOption: Codable, Sendable, Equatable {
     public let description: String?
 
     public init(id: String, label: String, description: String? = nil) {
-        self.id = id
-        self.label = label
-        self.description = description
+        self.id = WorkstreamPayloadSecurityLimits.bounded(
+            id,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes
+        ) ?? "option"
+        self.label = WorkstreamPayloadSecurityLimits.bounded(
+            label,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxOptionTextBytes
+        ) ?? self.id
+        self.description = WorkstreamPayloadSecurityLimits.bounded(
+            description,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxOptionTextBytes
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case description
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .id),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+            decoder: decoder,
+            field: "option id",
+            required: true
+        )!
+        let label = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .label),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxOptionTextBytes,
+            decoder: decoder,
+            field: "option label",
+            required: true
+        )!
+        let description = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .description),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxOptionTextBytes,
+            decoder: decoder,
+            field: "option description"
+        )
+        self.init(id: id, label: label, description: description)
     }
 }
 
@@ -54,11 +161,71 @@ public struct WorkstreamQuestionPrompt: Codable, Sendable, Equatable, Identifiab
         multiSelect: Bool,
         options: [WorkstreamQuestionOption]
     ) {
-        self.id = id
-        self.header = header
-        self.prompt = prompt
+        self.id = WorkstreamPayloadSecurityLimits.bounded(
+            id,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes
+        ) ?? "question"
+        self.header = WorkstreamPayloadSecurityLimits.bounded(
+            header,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxOptionTextBytes
+        )
+        self.prompt = WorkstreamPayloadSecurityLimits.bounded(
+            prompt,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes
+        ) ?? ""
         self.multiSelect = multiSelect
-        self.options = options
+        self.options = Array(options.prefix(WorkstreamPayloadSecurityLimits.maxOptionCount))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case header
+        case prompt
+        case multiSelect
+        case options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .id),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+            decoder: decoder,
+            field: "question id",
+            required: true
+        )!
+        let header = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .header),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxOptionTextBytes,
+            decoder: decoder,
+            field: "question header"
+        )
+        let prompt = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .prompt),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes,
+            decoder: decoder,
+            field: "question prompt",
+            required: true
+        )!
+        let multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+        var options: [WorkstreamQuestionOption] = []
+        if c.contains(.options), !((try? c.decodeNil(forKey: .options)) ?? false) {
+            var container = try c.nestedUnkeyedContainer(forKey: .options)
+            guard (container.count ?? (WorkstreamPayloadSecurityLimits.maxOptionCount + 1))
+                    <= WorkstreamPayloadSecurityLimits.maxOptionCount else {
+                throw WorkstreamPayloadSecurityLimits.invalid(decoder, "too many question options")
+            }
+            while !container.isAtEnd {
+                options.append(try container.decode(WorkstreamQuestionOption.self))
+            }
+        }
+        self.init(
+            id: id,
+            header: header,
+            prompt: prompt,
+            multiSelect: multiSelect,
+            options: options
+        )
     }
 }
 
@@ -75,9 +242,41 @@ public struct WorkstreamTaskTodo: Codable, Sendable, Equatable {
     public let state: State
 
     public init(id: String, content: String, state: State) {
-        self.id = id
-        self.content = content
+        self.id = WorkstreamPayloadSecurityLimits.bounded(
+            id,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes
+        ) ?? "todo"
+        self.content = WorkstreamPayloadSecurityLimits.bounded(
+            content,
+            maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes
+        ) ?? ""
         self.state = state
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case content
+        case state
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .id),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+            decoder: decoder,
+            field: "todo id",
+            required: true
+        )!
+        let content = try WorkstreamPayloadSecurityLimits.validate(
+            try c.decodeIfPresent(String.self, forKey: .content),
+            maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes,
+            decoder: decoder,
+            field: "todo content",
+            required: true
+        )!
+        let state = try c.decode(State.self, forKey: .state)
+        self.init(id: id, content: content, state: state)
     }
 }
 
@@ -165,6 +364,94 @@ public enum WorkstreamPayload: Codable, Sendable, Equatable {
         case value = "_0"
     }
 
+    private static func requiredString<K: CodingKey>(
+        _ container: KeyedDecodingContainer<K>,
+        key: K,
+        decoder: Decoder,
+        maxBytes: Int,
+        field: String
+    ) throws -> String {
+        try WorkstreamPayloadSecurityLimits.validate(
+            try container.decodeIfPresent(String.self, forKey: key),
+            maxBytes: maxBytes,
+            decoder: decoder,
+            field: field,
+            required: true
+        )!
+    }
+
+    private static func optionalString<K: CodingKey>(
+        _ container: KeyedDecodingContainer<K>,
+        key: K,
+        decoder: Decoder,
+        maxBytes: Int,
+        field: String
+    ) throws -> String? {
+        try WorkstreamPayloadSecurityLimits.validate(
+            try container.decodeIfPresent(String.self, forKey: key),
+            maxBytes: maxBytes,
+            decoder: decoder,
+            field: field
+        )
+    }
+
+    private static func decodeQuestions(
+        _ container: KeyedDecodingContainer<QuestionKeys>,
+        decoder: Decoder
+    ) throws -> [WorkstreamQuestionPrompt]? {
+        guard container.contains(.questions) else { return nil }
+        if try container.decodeNil(forKey: .questions) { return nil }
+        var nested = try container.nestedUnkeyedContainer(forKey: .questions)
+        guard (nested.count ?? (WorkstreamPayloadSecurityLimits.maxQuestionCount + 1))
+                <= WorkstreamPayloadSecurityLimits.maxQuestionCount else {
+            throw WorkstreamPayloadSecurityLimits.invalid(decoder, "too many questions")
+        }
+        var result: [WorkstreamQuestionPrompt] = []
+        result.reserveCapacity(nested.count ?? 0)
+        while !nested.isAtEnd {
+            result.append(try nested.decode(WorkstreamQuestionPrompt.self))
+        }
+        return result
+    }
+
+    private static func decodeOptions(
+        _ container: KeyedDecodingContainer<QuestionKeys>,
+        decoder: Decoder
+    ) throws -> [WorkstreamQuestionOption] {
+        guard container.contains(.options) else {
+            return []
+        }
+        if try container.decodeNil(forKey: .options) { return [] }
+        var nested = try container.nestedUnkeyedContainer(forKey: .options)
+        guard (nested.count ?? (WorkstreamPayloadSecurityLimits.maxOptionCount + 1))
+                <= WorkstreamPayloadSecurityLimits.maxOptionCount else {
+            throw WorkstreamPayloadSecurityLimits.invalid(decoder, "too many question options")
+        }
+        var result: [WorkstreamQuestionOption] = []
+        result.reserveCapacity(nested.count ?? 0)
+        while !nested.isAtEnd {
+            result.append(try nested.decode(WorkstreamQuestionOption.self))
+        }
+        return result
+    }
+
+    private static func decodeTodos(
+        _ container: KeyedDecodingContainer<UnlabeledKeys>,
+        decoder: Decoder
+    ) throws -> [WorkstreamTaskTodo] {
+        var nested = try container.nestedUnkeyedContainer(forKey: .value)
+        guard (nested.count ?? (WorkstreamPayloadSecurityLimits.maxTodoCount + 1))
+                <= WorkstreamPayloadSecurityLimits.maxTodoCount else {
+            throw WorkstreamPayloadSecurityLimits.invalid(decoder, "too many todos")
+        }
+        var result: [WorkstreamTaskTodo] = []
+        result.reserveCapacity(nested.count ?? 0)
+        while !nested.isAtEnd {
+            result.append(try nested.decode(WorkstreamTaskTodo.self))
+        }
+        return result
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CaseKey.self)
         guard let key = c.allKeys.first else {
@@ -180,25 +467,50 @@ public enum WorkstreamPayload: Codable, Sendable, Equatable {
         case .permissionRequest:
             let p = try c.nestedContainer(keyedBy: PermissionKeys.self, forKey: key)
             self = .permissionRequest(
-                requestId: try p.decode(String.self, forKey: .requestId),
-                toolName: try p.decode(String.self, forKey: .toolName),
-                toolInputJSON: try p.decode(String.self, forKey: .toolInputJSON),
-                pattern: try p.decodeIfPresent(String.self, forKey: .pattern)
+                requestId: try Self.requiredString(
+                    p, key: .requestId, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+                    field: "permission request id"
+                ),
+                toolName: try Self.requiredString(
+                    p, key: .toolName, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+                    field: "permission tool name"
+                ),
+                toolInputJSON: try Self.requiredString(
+                    p, key: .toolInputJSON, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxToolInputBytes,
+                    field: "permission tool input"
+                ),
+                pattern: try Self.optionalString(
+                    p, key: .pattern, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes,
+                    field: "permission pattern"
+                )
             )
         case .exitPlan:
             let p = try c.nestedContainer(keyedBy: ExitPlanKeys.self, forKey: key)
             self = .exitPlan(
-                requestId: try p.decode(String.self, forKey: .requestId),
-                plan: try p.decode(String.self, forKey: .plan),
+                requestId: try Self.requiredString(
+                    p, key: .requestId, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+                    field: "exit-plan request id"
+                ),
+                plan: try Self.requiredString(
+                    p, key: .plan, decoder: decoder,
+                    maxBytes: WorkstreamContextSecurityLimits.maxRawPlanBytes,
+                    field: "exit-plan text"
+                ),
                 defaultMode: try p.decode(WorkstreamExitPlanMode.self, forKey: .defaultMode)
             )
         case .question:
             let p = try c.nestedContainer(keyedBy: QuestionKeys.self, forKey: key)
-            let requestId = try p.decode(String.self, forKey: .requestId)
-            if let questions = try p.decodeIfPresent(
-                [WorkstreamQuestionPrompt].self,
-                forKey: .questions
-            ) {
+            let requestId = try Self.requiredString(
+                p, key: .requestId, decoder: decoder,
+                maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+                field: "question request id"
+            )
+            if let questions = try Self.decodeQuestions(p, decoder: decoder) {
                 self = .question(requestId: requestId, questions: questions)
             } else {
                 self = .question(
@@ -206,12 +518,13 @@ public enum WorkstreamPayload: Codable, Sendable, Equatable {
                     questions: [
                         WorkstreamQuestionPrompt(
                             id: "q0",
-                            prompt: try p.decodeIfPresent(String.self, forKey: .prompt) ?? "",
+                            prompt: try Self.optionalString(
+                                p, key: .prompt, decoder: decoder,
+                                maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes,
+                                field: "question prompt"
+                            ) ?? "",
                             multiSelect: try p.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false,
-                            options: try p.decodeIfPresent(
-                                [WorkstreamQuestionOption].self,
-                                forKey: .options
-                            ) ?? []
+                            options: try Self.decodeOptions(p, decoder: decoder)
                         )
                     ]
                 )
@@ -219,32 +532,60 @@ public enum WorkstreamPayload: Codable, Sendable, Equatable {
         case .toolUse:
             let p = try c.nestedContainer(keyedBy: ToolUseKeys.self, forKey: key)
             self = .toolUse(
-                toolName: try p.decode(String.self, forKey: .toolName),
-                toolInputJSON: try p.decode(String.self, forKey: .toolInputJSON)
+                toolName: try Self.requiredString(
+                    p, key: .toolName, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+                    field: "tool name"
+                ),
+                toolInputJSON: try Self.requiredString(
+                    p, key: .toolInputJSON, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxToolInputBytes,
+                    field: "tool input"
+                )
             )
         case .toolResult:
             let p = try c.nestedContainer(keyedBy: ToolResultKeys.self, forKey: key)
             self = .toolResult(
-                toolName: try p.decode(String.self, forKey: .toolName),
-                resultJSON: try p.decode(String.self, forKey: .resultJSON),
+                toolName: try Self.requiredString(
+                    p, key: .toolName, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxIdentifierBytes,
+                    field: "result tool name"
+                ),
+                resultJSON: try Self.requiredString(
+                    p, key: .resultJSON, decoder: decoder,
+                    maxBytes: WorkstreamPayloadSecurityLimits.maxToolInputBytes,
+                    field: "tool result"
+                ),
                 isError: try p.decode(Bool.self, forKey: .isError)
             )
         case .userPrompt:
             let p = try c.nestedContainer(keyedBy: TextKeys.self, forKey: key)
-            self = .userPrompt(text: try p.decode(String.self, forKey: .text))
+            self = .userPrompt(text: try Self.requiredString(
+                p, key: .text, decoder: decoder,
+                maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes,
+                field: "user prompt"
+            ))
         case .assistantMessage:
             let p = try c.nestedContainer(keyedBy: TextKeys.self, forKey: key)
-            self = .assistantMessage(text: try p.decode(String.self, forKey: .text))
+            self = .assistantMessage(text: try Self.requiredString(
+                p, key: .text, decoder: decoder,
+                maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes,
+                field: "assistant message"
+            ))
         case .sessionStart:
             self = .sessionStart
         case .sessionEnd:
             self = .sessionEnd
         case .stop:
             let p = try c.nestedContainer(keyedBy: StopKeys.self, forKey: key)
-            self = .stop(reason: try p.decodeIfPresent(String.self, forKey: .reason))
+            self = .stop(reason: try Self.optionalString(
+                p, key: .reason, decoder: decoder,
+                maxBytes: WorkstreamPayloadSecurityLimits.maxTextBytes,
+                field: "stop reason"
+            ))
         case .todos:
             let p = try c.nestedContainer(keyedBy: UnlabeledKeys.self, forKey: key)
-            self = .todos(try p.decode([WorkstreamTaskTodo].self, forKey: .value))
+            self = .todos(try Self.decodeTodos(p, decoder: decoder))
         }
     }
 

@@ -59,6 +59,15 @@ struct ChatArtifactGalleryTests {
         #expect(scan.artifacts.isEmpty)
     }
 
+    @Test("gallery cursor rejects oversized and invalid tokens")
+    func cursorTokenBounds() throws {
+        #expect(ChatArtifactGalleryCursor(token: String(repeating: "A", count: 65 * 1024)) == nil)
+
+        let invalid = Data(#"{"generation":"g","seq":-1,"path":"/tmp/file"}"#.utf8)
+            .base64EncodedString()
+        #expect(ChatArtifactGalleryCursor(token: invalid) == nil)
+    }
+
     @Test("directory rows and child counts require folder capability")
     func directoryRowsAreCapabilityGated() throws {
         let root = FileManager.default.temporaryDirectory

@@ -45,4 +45,44 @@ import Testing
         let state = assembler.result(lastTimestamp: nil).state
         #expect(state.pendingToolUses.count == 10)
     }
+
+    @Test("oversized or control-bearing tool ids are not carried")
+    func unsafeToolIDsAreDroppedFromPendingState() {
+        var assembler = TranscriptBatchAssembler(
+            state: ChatTranscriptParseState(),
+            budget: TranscriptTextBudget()
+        )
+        assembler.append(
+            Self.toolUse(seq: 1),
+            pendingKey: String(repeating: "x", count: TranscriptBatchAssembler.maxPendingToolIDBytes + 1)
+        )
+        assembler.append(Self.toolUse(seq: 2), pendingKey: "ok\u{0}id")
+
+        #expect(assembler.result(lastTimestamp: nil).state.pendingToolUses.isEmpty)
+    }
+
+    @Test("one tool id and the carried state have message caps")
+    func pendingMessagesAreBounded() {
+        var assembler = TranscriptBatchAssembler(
+            state: ChatTranscriptParseState(),
+            budget: TranscriptTextBudget()
+        )
+        for index in 0..<(TranscriptBatchAssembler.maxPendingMessagesPerToolUse + 10) {
+            assembler.append(Self.toolUse(seq: index), pendingKey: "same")
+        }
+        let state = assembler.result(lastTimestamp: nil).state
+        #expect(state.pendingToolUses["same"]?.count == TranscriptBatchAssembler.maxPendingMessagesPerToolUse)
+
+        let seedMessages = (0..<TranscriptBatchAssembler.maxPendingMessagesPerToolUse).map(Self.toolUse)
+        let seeded = ChatTranscriptParseState(
+            pendingToolUses: [
+                "a": seedMessages,
+                "b": seedMessages,
+            ]
+        )
+        let seededAssembler = TranscriptBatchAssembler(state: seeded, budget: TranscriptTextBudget())
+        let seededState = seededAssembler.result(lastTimestamp: nil).state
+        let retainedCount = seededState.pendingToolUses.values.reduce(0) { $0 + $1.count }
+        #expect(retainedCount <= TranscriptBatchAssembler.maxPendingMessages)
+    }
 }

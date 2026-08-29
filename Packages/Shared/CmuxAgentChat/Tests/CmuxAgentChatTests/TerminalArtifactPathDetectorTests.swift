@@ -168,4 +168,23 @@ struct TerminalArtifactPathDetectorTests {
             "./relative/note.md",
         ])
     }
+
+    @Test("rejects an oversized terminal snapshot before tokenization")
+    func oversizedSnapshotIsRejected() {
+        let text = String(repeating: "x", count: ChatArtifactSecurityLimits.maxPathDetectorInputBytes + 1)
+            + " /tmp/should-not-be-inspected.txt"
+
+        #expect(TerminalArtifactPathDetector().tokens(in: text).isEmpty)
+        #expect(TerminalArtifactPathDetector().paths(in: text).isEmpty)
+    }
+
+    @Test("caps path-like token materialization")
+    func tokenMaterializationIsBounded() {
+        let text = (0..<(ChatArtifactSecurityLimits.maxDetectedTokens + 100))
+            .map { "/tmp/path-\($0).txt" }
+            .joined(separator: " ")
+
+        #expect(TerminalArtifactPathDetector().tokens(in: text).count == ChatArtifactSecurityLimits.maxDetectedTokens)
+        #expect(TerminalArtifactPathDetector().paths(in: text).count == ChatArtifactSecurityLimits.maxDetectedPaths)
+    }
 }

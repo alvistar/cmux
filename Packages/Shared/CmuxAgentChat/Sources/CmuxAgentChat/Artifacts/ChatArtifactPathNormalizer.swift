@@ -44,7 +44,11 @@ struct ChatArtifactPathNormalizer: Sendable {
 
     private func normalized(_ path: String, permitsRelative: Bool) -> String? {
         var trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
         if trimmed.contains("://") {
             guard trimmed.hasPrefix("file://"),
                   let url = URL(string: trimmed),
@@ -62,7 +66,11 @@ struct ChatArtifactPathNormalizer: Sendable {
             absolute = trimmed
         } else if permitsRelative, let workingDirectory {
             let cwd = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard cwd.hasPrefix("/") else { return trimmed }
+            guard cwd.hasPrefix("/"),
+                  cwd.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
+                  !cwd.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                return trimmed
+            }
             absolute = (cwd as NSString).appendingPathComponent(trimmed)
         } else if permitsRelative {
             return trimmed
@@ -91,12 +99,19 @@ struct ChatArtifactPathNormalizer: Sendable {
             }
         }
         guard !Self.isExcludedSystemPath(standardized) else { return nil }
+        guard standardized.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes else { return nil }
         return standardized
     }
 
     private func inferredHomeDirectory() -> String {
         if let workingDirectory {
-            let components = workingDirectory.split(separator: "/")
+            let cwd = workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard cwd.hasPrefix("/"),
+                  cwd.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
+                  !cwd.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                return NSHomeDirectory()
+            }
+            let components = cwd.split(separator: "/")
             if components.count >= 2, components[0] == "Users" {
                 return "/Users/\(components[1])"
             }

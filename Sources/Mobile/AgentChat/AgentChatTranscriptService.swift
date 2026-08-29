@@ -1,7 +1,11 @@
 import CMUXAgentLaunch
 import CmuxAgentChat
 import CmuxTerminal
+import CmuxSwiftRenderUI
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// Retains terminal render/tick notifications only while live prose streaming
 /// can consume them. Frame notifications cover visible surfaces; tick
@@ -229,10 +233,13 @@ final class AgentChatTranscriptService {
 
     /// Resume re-binds recorded before ``start()`` wired the live instance.
     private static var pendingResumeIntents: [PendingResumeIntent] = []
+    private static let maximumPendingResumeIntents = 256
     /// The started service, used to apply resume re-binds immediately once live.
     private static weak var liveInstance: AgentChatTranscriptService?
     static func isValidResumeSessionID(_ value: String) -> Bool {
-        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        AgentChatSessionRegistry.isSafeSessionIdentifier(
+            value.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
 
     /// Records, from cmux's own authority, that it is resuming `sessionID` onto
@@ -248,24 +255,45 @@ final class AgentChatTranscriptService {
         workspaceID: String?,
         workingDirectory: String?
     ) {
-        guard isValidResumeSessionID(sessionID) else { return }
+        guard isValidResumeSessionID(sessionID),
+              let boundedSource = boundedResumeBinding(source, maxBytes: 64) else { return }
+        let boundedSurfaceID = boundedResumeBinding(surfaceID, maxBytes: SidebarSecurityLimits.maxIdentifierBytes)
+        let boundedWorkspaceID = boundedResumeBinding(workspaceID, maxBytes: SidebarSecurityLimits.maxIdentifierBytes)
+        let boundedWorkingDirectory = workingDirectory.flatMap { value in
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return SidebarSecurityLimits.isSafeAbsolutePath(trimmed) ? trimmed : nil
+        }
         if let live = liveInstance {
             live.noteResumeInitiated(
                 sessionID: sessionID,
-                source: source,
-                surfaceID: surfaceID,
-                workspaceID: workspaceID,
-                workingDirectory: workingDirectory
+                source: boundedSource,
+                surfaceID: boundedSurfaceID,
+                workspaceID: boundedWorkspaceID,
+                workingDirectory: boundedWorkingDirectory
             )
         } else {
+            if pendingResumeIntents.count >= maximumPendingResumeIntents {
+                pendingResumeIntents.removeFirst()
+            }
             pendingResumeIntents.append(PendingResumeIntent(
                 sessionID: sessionID,
-                source: source,
-                surfaceID: surfaceID,
-                workspaceID: workspaceID,
-                workingDirectory: workingDirectory
+                source: boundedSource,
+                surfaceID: boundedSurfaceID,
+                workspaceID: boundedWorkspaceID,
+                workingDirectory: boundedWorkingDirectory
             ))
         }
+    }
+
+    private static func boundedResumeBinding(_ value: String?, maxBytes: Int) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= maxBytes,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return trimmed
     }
 
     /// Seeds the session registry from the on-disk hook stores. Call once at
@@ -502,7 +530,7 @@ final class AgentChatTranscriptService {
             entry["workspace_id"] = record.workspaceID
             entry["surface_id"] = record.surfaceID
             entry["transcript_path"] = record.transcriptPath
-            if let pid = record.pid {
+            if let pid = record.pid, AgentChatPIDValidation.isValid(pid) {
                 entry["pid"] = pid
                 entry["pid_alive"] = kill(pid_t(pid), 0) == 0
             }

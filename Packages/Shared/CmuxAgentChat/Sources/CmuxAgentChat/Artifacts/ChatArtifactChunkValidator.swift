@@ -32,10 +32,20 @@ public struct ChatArtifactChunkValidator: Sendable {
         observedSize = chunk.totalSize
 
         let byteCount = Int64(chunk.data.count)
-        guard byteCount <= chunk.totalSize - chunk.offset else {
+        // Check the ordering before subtracting. A forged response with an
+        // offset beyond its advertised total used to trap on signed integer
+        // underflow here instead of being rejected as an invalid response.
+        guard chunk.offset <= chunk.totalSize else {
             throw ChatArtifactError.invalidResponse
         }
-        let endOffset = chunk.offset + byteCount
+        let remaining = chunk.totalSize - chunk.offset
+        guard byteCount <= remaining else {
+            throw ChatArtifactError.invalidResponse
+        }
+        let (endOffset, overflowed) = chunk.offset.addingReportingOverflow(byteCount)
+        guard !overflowed else {
+            throw ChatArtifactError.invalidResponse
+        }
         if chunk.eof {
             guard endOffset == chunk.totalSize else {
                 throw ChatArtifactError.invalidResponse

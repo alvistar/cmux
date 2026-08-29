@@ -13,6 +13,10 @@ public struct ControlResponseEncoder: Sendable {
     public static let encodeFailureResponse =
         "{\"ok\":false,\"error\":{\"code\":\"encode_error\",\"message\":\"Failed to encode JSON\"}}"
 
+    /// Maximum encoded response size. A response is sent as one line, so an
+    /// unbounded producer must not be able to retain or write arbitrary data.
+    public static let maximumResponseBytes = ControlJSONGuard.maximumBytes
+
     /// Creates an encoder.
     public init() {}
 
@@ -104,14 +108,23 @@ public struct ControlResponseEncoder: Sendable {
     ///   to `encodeFailureResponse`.
     /// - Returns: The single-line JSON string.
     public func encode(_ value: JSONValue) -> String {
+        guard ControlJSONGuard.isBounded(value) else {
+            return Self.encodeFailureResponse
+        }
         let object = value.foundationObject
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object, options: []),
+              data.count <= Self.maximumResponseBytes,
               var string = String(data: data, encoding: .utf8) else {
             return Self.encodeFailureResponse
         }
         // Ensure single-line responses for the line-oriented socket protocol.
         string = string.replacingOccurrences(of: "\n", with: "\\n")
+        // Escaping can increase the byte count. Check the final wire form,
+        // not only the pre-escaped JSONSerialization result.
+        guard string.utf8.count <= Self.maximumResponseBytes else {
+            return Self.encodeFailureResponse
+        }
         return string
     }
 }

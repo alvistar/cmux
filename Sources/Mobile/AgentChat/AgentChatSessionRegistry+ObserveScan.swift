@@ -1,5 +1,6 @@
 import CMUXAgentLaunch
 import CmuxAgentChat
+import CmuxSwiftRenderUI
 import Foundation
 
 extension AgentChatSessionRegistry {
@@ -19,7 +20,7 @@ extension AgentChatSessionRegistry {
             record.surfaceID = session.surfaceID
             record.workingDirectory = session.workingDirectory ?? record.workingDirectory
             record.transcriptPath = session.transcriptPath ?? record.transcriptPath
-            record.pid = session.pid
+            record.pid = AgentChatPIDValidation.sanitized(session.pid)
             record.setProcessObservedIdle()
             record.lastActivityAt = now
         }
@@ -42,7 +43,7 @@ extension AgentChatSessionRegistry {
             record.surfaceID = session.surfaceID
             record.workingDirectory = session.workingDirectory ?? record.workingDirectory
             record.transcriptPath = session.transcriptPath ?? record.transcriptPath
-            record.pid = session.pid
+            record.pid = AgentChatPIDValidation.sanitized(session.pid)
             record.setProcessObservedIdle()
             record.lastActivityAt = now
         }
@@ -404,7 +405,7 @@ extension AgentChatSessionRegistry {
         guard let environment else { return nil }
         for key in ["CMUX_AGENT_LAUNCH_CWD", "PWD"] {
             if let value = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !value.isEmpty {
+               SidebarSecurityLimits.isSafeAbsolutePath(value) {
                 return value
             }
         }

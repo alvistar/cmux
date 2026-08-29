@@ -30,29 +30,45 @@ public struct TerminalArtifactPathDetector: Sendable {
 
     /// Returns unique path-like tokens in display order.
     public func paths(in text: String) -> [String] {
+        guard text.utf8.count <= ChatArtifactSecurityLimits.maxPathDetectorInputBytes else {
+            return []
+        }
         var seen: Set<String> = []
         var result: [String] = []
+        result.reserveCapacity(min(ChatArtifactSecurityLimits.maxDetectedPaths, 32))
         for token in tokens(in: text) where !seen.contains(token.path) {
             seen.insert(token.path)
             result.append(token.path)
+            if result.count >= ChatArtifactSecurityLimits.maxDetectedPaths {
+                break
+            }
         }
         return result
     }
 
     /// Returns path-like tokens in display order from plain or VT-escaped text.
     public func tokens(in text: String) -> [Token] {
-        Self.strippingTerminalEscapeSequences(text)
-            .split(whereSeparator: \.isWhitespace)
-            .compactMap { raw in
-                let candidate = Self.trimmedCandidate(String(raw))
-                guard Self.isPathLike(candidate) else { return nil }
-                return Token(path: candidate)
-            }
+        guard text.utf8.count <= ChatArtifactSecurityLimits.maxPathDetectorInputBytes else {
+            return []
+        }
+        let stripped = Self.strippingTerminalEscapeSequences(text)
+        var result: [Token] = []
+        result.reserveCapacity(min(ChatArtifactSecurityLimits.maxDetectedTokens, 64))
+        for raw in stripped.split(whereSeparator: \.isWhitespace) {
+            guard result.count < ChatArtifactSecurityLimits.maxDetectedTokens else { break }
+            let candidate = Self.trimmedCandidate(String(raw))
+            guard Self.isPathLike(candidate) else { continue }
+            result.append(Token(path: candidate))
+        }
+        return result
     }
 
     /// Removes VT escape sequences with one bounded scalar pass so raw screen
     /// exports can be tokenized without escape terminators contaminating paths.
     private static func strippingTerminalEscapeSequences(_ text: String) -> String {
+        guard text.utf8.count <= ChatArtifactSecurityLimits.maxPathDetectorInputBytes else {
+            return ""
+        }
         let scalars = text.unicodeScalars
         var result = String.UnicodeScalarView()
         var index = scalars.startIndex
@@ -139,6 +155,9 @@ public struct TerminalArtifactPathDetector: Sendable {
     }
 
     private static func trimmedCandidate(_ token: String) -> String {
+        guard token.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes else {
+            return ""
+        }
         var result = token
         let leading = CharacterSet(charactersIn: "\"'`([{<")
         let trailing = CharacterSet(charactersIn: "\"'`)]}>,;:!?")
@@ -190,6 +209,7 @@ public struct TerminalArtifactPathDetector: Sendable {
 
     private static func isPathLike(_ candidate: String) -> Bool {
         guard !candidate.isEmpty,
+              candidate.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
               Self.hasEnoughPathComponents(candidate),
               !candidate.unicodeScalars.contains(where: Self.forbiddenTokenCharacters.contains),
               !candidate.contains("("),

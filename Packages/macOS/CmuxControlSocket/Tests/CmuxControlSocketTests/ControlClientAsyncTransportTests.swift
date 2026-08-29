@@ -82,4 +82,43 @@ struct ControlClientAsyncTransportTests {
         #expect(count == payload.count)
         #expect(Data(bytes) == payload)
     }
+
+    @Test func asyncWriterTimesOutWhenPeerStopsReading() async throws {
+        let pair = try UnixSocketFixture.makeSocketPair()
+        defer {
+            close(pair.reader)
+            close(pair.writer)
+        }
+
+        let writer = ControlClientAsyncWriter(
+            socket: pair.writer,
+            writableWaitTimeoutNanoseconds: 20_000_000
+        )
+        let start = ContinuousClock.now
+        let result = await writer.writeAll(Data(repeating: 0x78, count: 8 * 1024 * 1024))
+
+        #expect(!result)
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
+    @Test func asyncWriterRejectsPayloadAboveProtocolLimit() async throws {
+        let pair = try UnixSocketFixture.makeSocketPair()
+        defer {
+            close(pair.reader)
+            close(pair.writer)
+        }
+
+        let writer = ControlClientAsyncWriter(socket: pair.writer)
+        let result = await writer.writeAll(
+            Data(repeating: 0x78, count: ControlResponseEncoder.maximumResponseBytes + 1)
+        )
+        #expect(!result)
+        #expect(Darwin.read(pair.reader, nil, 0) == 0)
+    }
+
+    @Test func asyncWriterFailsClosedWhenDescriptorCannotBeConfigured() async {
+        let writer = ControlClientAsyncWriter(socket: -1)
+        let result = await writer.writeAll(Data("response\n".utf8))
+        #expect(!result)
+    }
 }

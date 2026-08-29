@@ -326,6 +326,33 @@ struct WorkstreamStoreTests {
         #expect(item.context?.allowedPrompts.first?.tool == "Bash")
         #expect(item.context?.allowedPrompts.first?.prompt == "run reload.sh --tag feedctx")
     }
+
+    @Test("Context constructors bound authored plan text and prompt lists")
+    func contextConstructorsApplySecurityBounds() {
+        let oversized = String(repeating: "x", count: 64 * 1024 + 1)
+        let prompts = (0..<300).map {
+            WorkstreamAllowedPrompt(tool: "Bash", prompt: "prompt-\($0)")
+        }
+        let context = WorkstreamContext(
+            planSummary: oversized,
+            allowedPrompts: prompts
+        )
+
+        #expect(context.planSummary?.utf8.count == 64 * 1024)
+        #expect(context.allowedPrompts.count == 256)
+        #expect(context.allowedPrompts.last?.prompt == "prompt-255")
+    }
+
+    @Test("Exit plan preview bounds oversized raw plans")
+    func exitPlanPreviewBoundsOversizedRawPlan() {
+        let preview = WorkstreamExitPlanPreview(
+            rawPlan: String(repeating: "x", count: 4 * 1024 * 1024 + 1)
+        )
+
+        #expect(preview.planText.utf8.count == 64 * 1024)
+        #expect(preview.allowedPrompts.isEmpty)
+        #expect(preview.planFilePath == nil)
+    }
 }
 
 /// Mutable clock wrapper safe to capture by a `@Sendable` closure in tests.

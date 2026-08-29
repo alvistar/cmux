@@ -76,6 +76,11 @@ struct AgentChatProseScreenExtractorTests {
         #expect(extractor.extract(lines: rows, agentKind: .claude) == nil)
     }
 
+    @Test("returns nil for an empty screen")
+    func nilForEmptyScreen() {
+        #expect(extractor.extract(lines: [], agentKind: .claude) == nil)
+    }
+
     @Test("returns nil when the status line has no answer above it")
     func nilWhenNoAnswer() {
         let rows = [

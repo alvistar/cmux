@@ -7,6 +7,7 @@ import Foundation
 /// snapshot was written. Callers that use a synthetic home in tests can pass
 /// it as ``fallbackHomeDirectory``.
 public struct CodexHomeResolver: Sendable {
+    private static let maximumPathBytes = 4 * 1024
     /// Creates a stateless Codex home resolver.
     public init() {}
 
@@ -138,7 +139,9 @@ public struct CodexHomeResolver: Sendable {
 
     private func normalized(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
+              !trimmed.isEmpty,
+              trimmed.utf8.count <= Self.maximumPathBytes,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             return nil
         }
         return trimmed

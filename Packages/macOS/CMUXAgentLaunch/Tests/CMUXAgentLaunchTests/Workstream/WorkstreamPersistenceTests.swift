@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 import Testing
 @testable import CMUXAgentLaunch
 
@@ -151,5 +154,52 @@ struct WorkstreamPersistenceTests {
         #expect(FileManager.default.fileExists(atPath: tmp.path))
         try await persistence.clear()
         #expect(!FileManager.default.fileExists(atPath: tmp.path))
+    }
+
+    @Test("Clear never recursively removes a swapped directory")
+    func clearDoesNotRemoveDirectory() async throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-workstream-clear-dir-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let fileURL = parent.appendingPathComponent("workstream.jsonl")
+        try FileManager.default.createDirectory(at: fileURL, withIntermediateDirectories: true)
+        let marker = fileURL.appendingPathComponent("keep")
+        try Data("keep".utf8).write(to: marker)
+
+        let persistence = WorkstreamPersistence(fileURL: fileURL)
+        var didThrow = false
+        do {
+            try await persistence.clear()
+        } catch {
+            didThrow = true
+        }
+        #expect(didThrow)
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+        #expect(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test("Oversized persistence file is rejected before scanning")
+    func oversizedFileIsRejected() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-workstream-oversized-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        #if canImport(Darwin)
+        let descriptor = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_TRUNC, mode_t(S_IRUSR | S_IWUSR))
+        #expect(descriptor >= 0)
+        guard descriptor >= 0 else { return }
+        defer { close(descriptor) }
+        #expect(ftruncate(descriptor, off_t(WorkstreamPersistence.maximumFileBytes + 1)) == 0)
+        #else
+        try Data(repeating: 0, count: WorkstreamPersistence.maximumFileBytes + 1).write(to: tmp)
+        #endif
+
+        let persistence = WorkstreamPersistence(fileURL: tmp)
+        do {
+            _ = try await persistence.loadRecent(limit: 1)
+            Issue.record("Oversized persistence file was accepted")
+        } catch let error as WorkstreamPersistenceError {
+            #expect(error == .invalidFile)
+        }
     }
 }

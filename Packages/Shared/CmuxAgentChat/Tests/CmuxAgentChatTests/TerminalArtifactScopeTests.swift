@@ -146,6 +146,14 @@ struct TerminalArtifactScopeTests {
         #expect(scope.artifactPaths() == ["/safe/Report.txt", "/safe/notes.txt"])
     }
 
+    @Test("artifact path limits are clamped and nonpositive limits fail closed")
+    func artifactPathLimitIsSafe() {
+        let scope = scope(text: "cat /safe/file.txt")
+        #expect(scope.artifactPaths(limit: 0).isEmpty)
+        #expect(scope.artifactPaths(limit: -1).isEmpty)
+        #expect(scope.artifactPaths(limit: Int.max) == ["/safe/file.txt"])
+    }
+
     @Test("request resolution shares the visible-scan canonical identity")
     func requestResolutionUsesCanonicalIdentity() {
         let canonicalizer = ChatArtifactPathCanonicalizer { path in

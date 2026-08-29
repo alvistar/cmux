@@ -1,14 +1,26 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// Append-only JSONL persistence for `WorkstreamItem`. One item per line,
-/// unbounded on disk. The in-memory ring buffer on `WorkstreamStore` is
-/// the only cap on working set size; this layer exists for restart
-/// recovery and long-term audit.
+/// bounded to a fixed file and line size. The in-memory ring buffer on
+/// `WorkstreamStore` is still the working-set cap; this layer exists for
+/// restart recovery and a bounded audit trail.
 ///
 /// Writes are serialized through an actor so the store can fire them off
 /// without awaiting disk IO; reads happen on the caller's executor since
 /// load runs once per process at launch.
 public actor WorkstreamPersistence {
+    /// Maximum encoded bytes in one persisted JSON line (excluding newline).
+    public static let maximumLineBytes = 8 * 1024 * 1024
+    /// Maximum total bytes retained by the audit file.
+    public static let maximumFileBytes = 64 * 1024 * 1024
+    /// Maximum bytes scanned backwards for one page request.
+    public static let maximumScanBytes = 8 * 1024 * 1024
+    /// Maximum rows returned by one page request.
+    public static let maximumPageLimit = 1_024
+
     public struct Page: Sendable, Equatable {
         public let items: [WorkstreamItem]
         public let hasMoreBefore: Bool
@@ -52,10 +64,17 @@ public actor WorkstreamPersistence {
     /// directory lazily on first write.
     public func append(_ item: WorkstreamItem) throws {
         let data = try encoder.encode(item.redactedForPersistence())
+        guard data.count <= Self.maximumLineBytes else {
+            throw WorkstreamPersistenceError.lineTooLarge
+        }
         var line = data
         line.append(0x0A) // "\n"
         let fh = try handleForWriting()
-        try fh.seekToEnd()
+        let offset = try fh.seekToEnd()
+        guard offset <= UInt64(Self.maximumFileBytes),
+              line.count <= Self.maximumFileBytes - Int(clamping: offset) else {
+            throw WorkstreamPersistenceError.fileTooLarge
+        }
         try fh.write(contentsOf: line)
     }
 
@@ -76,11 +95,21 @@ public actor WorkstreamPersistence {
         guard limit > 0 else {
             return Page(items: [], hasMoreBefore: false, startOffset: nil)
         }
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        let boundedLimit = min(limit, Self.maximumPageLimit)
+        let fh: FileHandle
+        do {
+            fh = try handleForReading()
+        } catch WorkstreamPersistenceError.fileMissing {
             return Page(items: [], hasMoreBefore: false, startOffset: nil)
         }
-        let fh = try FileHandle(forReadingFrom: fileURL)
         defer { try? fh.close() }
+        var metadata = stat()
+        guard fstat(fh.fileDescriptor, &metadata) == 0,
+              (metadata.st_mode & S_IFMT) == S_IFREG,
+              metadata.st_size >= 0,
+              metadata.st_size <= off_t(Self.maximumFileBytes) else {
+            throw WorkstreamPersistenceError.invalidFile
+        }
         let fileSize = try fh.seekToEnd()
         let pageEnd = min(endOffset ?? fileSize, fileSize)
         guard fileSize > 0, pageEnd > 0 else {
@@ -89,26 +118,42 @@ public actor WorkstreamPersistence {
 
         let chunkSize = 64 * 1024
         var offset = pageEnd
+        var scannedBytes = 0
         var tail = Data()
         var lineRanges: [(range: Range<Int>, startOffset: UInt64)] = []
-        while offset > 0 {
-            let readSize = min(chunkSize, Int(offset))
+        while offset > 0, scannedBytes < Self.maximumScanBytes {
+            let readSize = min(
+                chunkSize,
+                min(Int(clamping: offset), Self.maximumScanBytes - scannedBytes)
+            )
+            guard readSize > 0 else { break }
             offset -= UInt64(readSize)
+            scannedBytes += readSize
             try fh.seek(toOffset: offset)
             guard let chunk = try fh.read(upToCount: readSize), !chunk.isEmpty else {
                 break
             }
             tail.insert(contentsOf: chunk, at: 0)
-            lineRanges = Self.lineRanges(in: tail, baseOffset: offset)
-            if lineRanges.count > limit {
+            lineRanges = Self.lineRanges(
+                in: tail,
+                baseOffset: offset,
+                maximumLineBytes: Self.maximumLineBytes,
+                maximumRanges: boundedLimit + 1
+            )
+            if lineRanges.count > boundedLimit {
                 break
             }
         }
 
         if lineRanges.isEmpty {
-            lineRanges = Self.lineRanges(in: tail, baseOffset: offset)
+            lineRanges = Self.lineRanges(
+                in: tail,
+                baseOffset: offset,
+                maximumLineBytes: Self.maximumLineBytes,
+                maximumRanges: boundedLimit + 1
+            )
         }
-        let selectedRanges = lineRanges.suffix(limit)
+        let selectedRanges = lineRanges.suffix(boundedLimit)
         var out: [WorkstreamItem] = []
         out.reserveCapacity(selectedRanges.count)
         for lineRange in selectedRanges {
@@ -133,62 +178,148 @@ public actor WorkstreamPersistence {
             try fh.close()
         }
         handle = nil
-        do {
-            try FileManager.default.removeItem(at: fileURL)
-        } catch {
-            let nsError = error as NSError
-            if nsError.domain == NSCocoaErrorDomain,
-               nsError.code == NSFileNoSuchFileError {
-                return
-            }
-            throw error
-        }
+        try unlinkBackingFileIfPresent()
     }
 
     private func handleForWriting() throws -> FileHandle {
         if let handle { return handle }
         let fm = FileManager.default
+        guard isSafeFileURL(fileURL) else {
+            throw WorkstreamPersistenceError.invalidFile
+        }
         try fm.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
+        #if canImport(Darwin)
+        let descriptor = Darwin.open(
+            fileURL.path,
+            O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW,
+            mode_t(S_IRUSR | S_IWUSR)
+        )
+        guard descriptor >= 0 else {
+            throw WorkstreamPersistenceError.invalidFile
+        }
+        var metadata = stat()
+        guard fstat(descriptor, &metadata) == 0,
+              (metadata.st_mode & S_IFMT) == S_IFREG,
+              metadata.st_nlink == 1,
+              metadata.st_size >= 0,
+              metadata.st_size <= off_t(Self.maximumFileBytes),
+              fchmod(descriptor, mode_t(S_IRUSR | S_IWUSR)) == 0 else {
+            close(descriptor)
+            throw WorkstreamPersistenceError.invalidFile
+        }
+        let fh = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        #else
         if !fm.fileExists(atPath: fileURL.path) {
             fm.createFile(atPath: fileURL.path, contents: nil)
         }
         let fh = try FileHandle(forWritingTo: fileURL)
+        #endif
         handle = fh
         return fh
     }
 
+    private func handleForReading() throws -> FileHandle {
+        guard isSafeFileURL(fileURL) else {
+            throw WorkstreamPersistenceError.invalidFile
+        }
+        #if canImport(Darwin)
+        let descriptor = Darwin.open(fileURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else {
+            if errno == ENOENT {
+                throw WorkstreamPersistenceError.fileMissing
+            }
+            throw WorkstreamPersistenceError.invalidFile
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        #else
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            throw WorkstreamPersistenceError.fileMissing
+        }
+        return try FileHandle(forReadingFrom: fileURL)
+        #endif
+    }
+
+    private func unlinkBackingFileIfPresent() throws {
+        #if canImport(Darwin)
+        guard isSafeFileURL(fileURL) else {
+            throw WorkstreamPersistenceError.invalidFile
+        }
+        guard Darwin.unlink(fileURL.path) == 0 else {
+            if errno == ENOENT { return }
+            throw WorkstreamPersistenceError.invalidFile
+        }
+        #else
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+        } catch {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSFileNoSuchFileError {
+                return
+            }
+            throw error
+        }
+        #endif
+    }
+
+    private func isSafeFileURL(_ url: URL) -> Bool {
+        url.isFileURL
+            && url.path.hasPrefix("/")
+            && url.path.utf8.count <= 4 * 1024
+            && !url.path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+            && !url.lastPathComponent.isEmpty
+            && url.lastPathComponent != "."
+            && url.lastPathComponent != ".."
+    }
+
     private static func lineRanges(
         in data: Data,
-        baseOffset: UInt64
+        baseOffset: UInt64,
+        maximumLineBytes: Int,
+        maximumRanges: Int
     ) -> [(range: Range<Int>, startOffset: UInt64)] {
         var ranges: [(range: Range<Int>, startOffset: UInt64)] = []
-        ranges.reserveCapacity(128)
+        ranges.reserveCapacity(min(maximumRanges, 128))
         var lineStart = 0
         for (idx, byte) in data.enumerated() {
             guard byte == 0x0A else { continue }
-            if lineStart < idx {
+            if lineStart < idx, idx - lineStart <= maximumLineBytes {
                 ranges.append(
                     (
                         range: lineStart..<idx,
                         startOffset: baseOffset + UInt64(lineStart)
                     )
                 )
+                if ranges.count > maximumRanges {
+                    ranges.removeFirst()
+                }
             }
             lineStart = idx + 1
         }
-        if lineStart < data.count {
+        if lineStart < data.count,
+           data.count - lineStart <= maximumLineBytes {
             ranges.append(
                 (
                     range: lineStart..<data.count,
                     startOffset: baseOffset + UInt64(lineStart)
                 )
             )
+            if ranges.count > maximumRanges {
+                ranges.removeFirst()
+            }
         }
         return ranges
     }
+}
+
+/// Errors raised when the bounded JSONL persistence contract is violated.
+public enum WorkstreamPersistenceError: Error, Equatable, Sendable {
+    case fileMissing
+    case invalidFile
+    case lineTooLarge
+    case fileTooLarge
 }
 
 private extension WorkstreamItem {
@@ -243,7 +374,14 @@ private enum WorkstreamPersistenceRedactor {
     ]
 
     static func redactToolInputJSON(_ input: String) -> String {
+        guard input.utf8.count <= WorkstreamPersistence.maximumLineBytes else {
+            return "<omitted>"
+        }
         guard let data = input.data(using: .utf8),
+              WorkstreamJSONGuard.isBounded(
+                data,
+                maximumBytes: WorkstreamPersistence.maximumLineBytes
+              ),
               let value = try? JSONSerialization.jsonObject(
                 with: data,
                 options: [.fragmentsAllowed]

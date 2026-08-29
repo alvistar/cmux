@@ -93,6 +93,24 @@ struct ChatArtifactScopeTests {
         #expect(scope.canonicalFilePath(for: "safe/file.txt") == nil)
     }
 
+    @Test("rejects paths over the UTF-8 byte limit")
+    func rejectsOversizedUTF8Path() {
+        // Multibyte scalars make String.count smaller than the byte length
+        // consumed by filesystem APIs. The scope must enforce bytes, not
+        // user-perceived characters.
+        let oversized = "/" + String(repeating: "é", count: 2_100)
+        #expect(oversized.count <= 4_096)
+        #expect(oversized.utf8.count > 4_096)
+        let scope = scope(referenced: ["/safe/file.txt"])
+        #expect(scope.canonicalFilePath(for: oversized) == nil)
+    }
+
+    @Test("rejects control characters in paths")
+    func rejectsControlCharacterPath() {
+        let scope = scope(referenced: ["/safe/file.txt"])
+        #expect(scope.canonicalFilePath(for: "/safe/\nfile.txt") == nil)
+    }
+
     @Test("denies unrelated absolute path")
     func deniesUnrelatedAbsolutePath() {
         let scope = scope(referenced: ["/safe/file.txt"])

@@ -7,7 +7,7 @@ import Foundation
 extension TerminalController {
     nonisolated func v2CustomSidebarValidate(params: [String: Any]) -> V2CallResult {
         let name = v2CustomSidebarName(params: params)
-        if let name, name.isEmpty {
+        if let name, name.isEmpty || !CustomSidebarValidator.isValidSidebarName(name) {
             return .err(
                 code: "invalid_params",
                 message: String(localized: "socket.sidebar.custom.invalidName", defaultValue: "Sidebar name must not be empty."),
@@ -20,7 +20,7 @@ extension TerminalController {
 
     nonisolated func v2CustomSidebarReload(params: [String: Any]) -> V2CallResult {
         let name = v2CustomSidebarName(params: params)
-        if let name, name.isEmpty {
+        if let name, name.isEmpty || !CustomSidebarValidator.isValidSidebarName(name) {
             return .err(
                 code: "invalid_params",
                 message: String(localized: "socket.sidebar.custom.invalidName", defaultValue: "Sidebar name must not be empty."),
@@ -46,7 +46,9 @@ extension TerminalController {
     }
 
     nonisolated func v2CustomSidebarSelect(params: [String: Any]) -> V2CallResult {
-        guard let name = v2CustomSidebarName(params: params), !name.isEmpty else {
+        guard let name = v2CustomSidebarName(params: params),
+              !name.isEmpty,
+              CustomSidebarValidator.isValidSidebarName(name) else {
             return .err(
                 code: "invalid_params",
                 message: String(localized: "socket.sidebar.custom.selectMissingName", defaultValue: "Select requires a sidebar name."),
@@ -81,7 +83,9 @@ extension TerminalController {
     }
 
     nonisolated func v2CustomSidebarOpen(params: [String: Any]) -> V2CallResult {
-        guard let name = v2CustomSidebarName(params: params), !name.isEmpty else {
+        guard let name = v2CustomSidebarName(params: params),
+              !name.isEmpty,
+              CustomSidebarValidator.isValidSidebarName(name) else {
             return .err(
                 code: "invalid_params",
                 message: String(localized: "socket.sidebar.custom.openMissingName", defaultValue: "Open requires a sidebar name."),

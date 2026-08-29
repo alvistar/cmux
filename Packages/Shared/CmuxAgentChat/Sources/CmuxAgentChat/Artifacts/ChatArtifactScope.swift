@@ -80,7 +80,13 @@ public struct ChatArtifactScope: Sendable {
     ) {
         self.resolver = resolver
         self.directoryAccessMode = directoryAccessMode
-        let canonical = referencedPaths.compactMap { path -> ReferencedPath? in
+        // This initializer is public and can receive a set that did not pass
+        // the transcript parser. Bound before sorting to avoid sorting an
+        // attacker-sized set, then sort the retained subset deterministically.
+        let boundedPaths = referencedPaths
+            .prefix(ChatArtifactSecurityLimits.maxIndexedReferences)
+            .sorted()
+        let canonical = boundedPaths.compactMap { path -> ReferencedPath? in
             guard let canonicalPath = Self.canonicalPath(path, resolver: resolver) else {
                 return nil
             }
@@ -176,8 +182,9 @@ public struct ChatArtifactScope: Sendable {
 
     private static func isValidAbsolutePath(_ path: String) -> Bool {
         !path.isEmpty
-            && path.count <= maximumPathLength
+            && path.utf8.count <= maximumPathLength
             && path.hasPrefix("/")
+            && !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     }
 
     private static func parentPath(ofCanonicalPath path: String) -> String? {

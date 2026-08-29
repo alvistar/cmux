@@ -67,6 +67,16 @@ struct ControlResponseEncoderTests {
         #expect(!line.contains("\r"))
     }
 
+    @Test func finalEscapedResponseStillRespectsByteLimit() {
+        // Newline escaping adds one byte per newline. The final wire form
+        // must still be bounded even when the serialized form was at the
+        // limit before escaping.
+        let count = ControlResponseEncoder.maximumResponseBytes
+        let payload = String(repeating: "\n", count: count)
+        let line = encoder.ok(id: nil, result: .object(["text": .string(payload)]))
+        #expect(line == ControlResponseEncoder.encodeFailureResponse)
+    }
+
     @Test func parseErrorResponsesMatchLegacyStrings() throws {
         let utf8 = try decode(encoder.response(for: .invalidUTF8))
         #expect(utf8 == ["ok": false, "error": ["code": "invalid_utf8", "message": "Invalid UTF-8"]] as NSDictionary)
@@ -107,6 +117,19 @@ struct ControlResponseEncoderTests {
         // levels; the legacy isValidJSONObject guard did the same.
         #expect(encoder.encode(.string("x")) == ControlResponseEncoder.encodeFailureResponse)
         #expect(encoder.encode(.int(1)) == ControlResponseEncoder.encodeFailureResponse)
+    }
+
+    @Test func deeplyNestedValuesCollapseBeforeFoundationBridging() {
+        var value: JSONValue = .null
+        for _ in 0...ControlJSONGuard.maximumDepth {
+            value = .array([value])
+        }
+        #expect(encoder.encode(value) == ControlResponseEncoder.encodeFailureResponse)
+    }
+
+    @Test func nonFiniteNumbersCollapseToEncodeFailure() {
+        #expect(encoder.encode(.array([.double(.infinity)])) == ControlResponseEncoder.encodeFailureResponse)
+        #expect(encoder.encode(.array([.double(.nan)])) == ControlResponseEncoder.encodeFailureResponse)
     }
 
     @Test func okOutputIsByteIdenticalToLegacyEncoderForSortedPayload() throws {

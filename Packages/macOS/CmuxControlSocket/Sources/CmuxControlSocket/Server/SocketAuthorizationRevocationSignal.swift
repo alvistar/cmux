@@ -1,4 +1,5 @@
 internal import Darwin
+internal import os
 
 /// A one-shot, pollable signal shared by connections accepted under one
 /// authorization generation.
@@ -13,30 +14,42 @@ public final class SocketAuthorizationRevocationSignal: @unchecked Sendable {
     /// Descriptor that becomes readable when this authorization generation is revoked.
     public let readFileDescriptor: Int32
 
-    private var writeFileDescriptor: Int32
+    /// The write end can be revoked by the authorization owner and by
+    /// deinitialization. Swap it under a lock before closing so concurrent
+    /// revocations cannot write to a reused descriptor.
+    private let writeFileDescriptor: OSAllocatedUnfairLock<Int32>
 
     /// Creates a signal backed by a close-on-exec pipe.
     public init() {
         var descriptors: [Int32] = [-1, -1]
-        if pipe(&descriptors) == 0 {
+        if pipe(&descriptors) == 0,
+           fcntl(descriptors[1], F_SETNOSIGPIPE, 1) == 0,
+           fcntl(descriptors[0], F_SETFD, FD_CLOEXEC) == 0,
+           fcntl(descriptors[1], F_SETFD, FD_CLOEXEC) == 0 {
             readFileDescriptor = descriptors[0]
-            writeFileDescriptor = descriptors[1]
-            _ = fcntl(descriptors[0], F_SETFD, FD_CLOEXEC)
-            _ = fcntl(descriptors[1], F_SETFD, FD_CLOEXEC)
+            writeFileDescriptor = OSAllocatedUnfairLock(initialState: descriptors[1])
         } else {
+            for descriptor in descriptors where descriptor >= 0 {
+                close(descriptor)
+            }
             // Descriptor exhaustion already prevents accepting useful new
-            // clients. Preserve the non-throwing server initializer; the
-            // normal per-command generation check remains fail-closed.
+            // clients, or a descriptor could not be made safe for fork/exec
+            // and broken-peer writes. Preserve the non-throwing server
+            // initializer; generation checks remain fail-closed.
             readFileDescriptor = -1
-            writeFileDescriptor = -1
+            writeFileDescriptor = OSAllocatedUnfairLock(initialState: -1)
         }
     }
 
     /// Revokes the generation and wakes every reader polling this signal.
     public func revoke() {
-        guard writeFileDescriptor >= 0 else { return }
-        let descriptor = writeFileDescriptor
-        writeFileDescriptor = -1
+        let descriptor: Int32 = writeFileDescriptor.withLock { descriptor in
+            guard descriptor >= 0 else { return -1 }
+            let revoked = descriptor
+            descriptor = -1
+            return revoked
+        }
+        guard descriptor >= 0 else { return }
         var byte: UInt8 = 1
         _ = Darwin.write(descriptor, &byte, 1)
         close(descriptor)

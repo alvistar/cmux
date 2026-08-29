@@ -60,11 +60,31 @@ extension AgentChatSessionRegistry {
     /// Strips an agent-name prefix from prefixed workstream ids
     /// (`claude-<uuid>`); raw hook ids pass through.
     static func normalizedSessionID(_ id: String, source: String) -> String {
-        let prefix = "\(source)-"
-        if id.hasPrefix(prefix) {
-            return String(id.dropFirst(prefix.count))
+        guard isSafeSessionIdentifier(id),
+              source.utf8.count <= 64,
+              !source.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return ""
         }
-        return id
+        let prefix = "\(source)-"
+        let normalized: String
+        if id.hasPrefix(prefix) {
+            normalized = String(id.dropFirst(prefix.count))
+        } else {
+            normalized = id
+        }
+        return isSafeSessionIdentifier(normalized) ? normalized : ""
+    }
+
+    /// Session ids become dictionary keys and are used by transcript lookup.
+    /// Reject separators, controls, and attacker-sized values before either
+    /// operation can retain or interpolate them.
+    nonisolated static func isSafeSessionIdentifier(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= 512 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            scalar != "/"
+                && scalar != "\\"
+                && !CharacterSet.controlCharacters.contains(scalar)
+        }
     }
 
     nonisolated static func nextState(

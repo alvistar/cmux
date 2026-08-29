@@ -10,6 +10,22 @@ import Testing
 /// tokens), so the spawn → announce → ack → crash → respawn cycle is verified
 /// through a real process boundary without AppKit.
 @Suite(.serialized) struct RenderWorkerClientTests {
+    @Test func publicDeadlinesAreClampedToFiniteBounds() {
+        let excessive = Duration.seconds(1_000_000_000)
+        let belowMinimum = Duration.zero
+        let interpreter = InterpreterClient(
+            executableURL: renderFixtureURL(),
+            timeout: excessive
+        )
+        let renderer = RenderWorkerClient(
+            executableURL: renderFixtureURL(),
+            ackTimeout: belowMinimum
+        )
+        #expect(interpreter.timeout == RenderWorkerDeadline.maximum)
+        #expect(renderer.ackTimeout == RenderWorkerDeadline.minimum)
+        #expect(RenderWorkerDeadline.timeInterval(excessive) == RenderWorkerDeadline.maximumTimeInterval)
+    }
+
     @Test func announcesContextOnSpawn() async {
         let client = RenderWorkerClient(executableURL: renderFixtureURL())
         let collector = RenderEventCollector(stream: await client.subscribe())
@@ -99,7 +115,7 @@ import Testing
 
         await client.updateScene(
             filePath: "/tmp/sidebar.swift",
-            state: ["payload": .string(String(repeating: "x", count: 4 * 1024 * 1024))],
+            state: pipeFillingState(),
             topInset: 0,
             bottomInset: 0
         )
@@ -159,6 +175,30 @@ import Testing
         #expect(firstContext != recoveryContext, "recovery must come from a fresh worker process")
     }
 
+    @Test func rejectsFutureAckAndExpiresTheWatchdog() async {
+        let token = "/tmp/__FUTURE_ACK_RENDER_WORKER__.swift"
+        let client = RenderWorkerClient(
+            executableURL: renderFixtureURL(),
+            ackTimeout: .milliseconds(300),
+            environment: ["CMUX_RENDER_FIXTURE_FUTURE_ACK_TOKEN": token]
+        )
+        let collector = RenderEventCollector(stream: await client.subscribe())
+
+        await client.updateScene(filePath: token, state: [:], topInset: 0, bottomInset: 0)
+        let events = await collector.waitForEvents(count: 1)
+        guard case let .context(initialContext) = events.first else {
+            Issue.record("expected initial context before forged ack, got \(events)")
+            await client.shutdown()
+            return
+        }
+
+        #expect(
+            await waitForContextReset(client, after: initialContext, deadline: .seconds(3)),
+            "a future ack must not clear the exact-sequence watchdog"
+        )
+        await client.shutdown()
+    }
+
     /// A worker can stop draining stdin after it announces its context. The
     /// supervisor's ack deadline must still discard that worker even while a
     /// later scene has filled the pipe; otherwise the actor is parked in
@@ -205,7 +245,7 @@ import Testing
             Task.detached {
                 await client.updateScene(
                     filePath: "/tmp/large-sidebar.swift",
-                    state: ["payload": .string(String(repeating: "x", count: 4 * 1024 * 1024))],
+                    state: pipeFillingState(),
                     topInset: 0,
                     bottomInset: 0
                 )
@@ -308,6 +348,16 @@ import Testing
             try? await Task.sleep(for: .milliseconds(50))
         }
         return false
+    }
+
+    /// Builds a large but valid context from bounded values. A single 4 MB
+    /// string is intentionally rejected by the protocol's per-value limit;
+    /// many bounded fields still fill the pipe and exercise the watchdog.
+    private func pipeFillingState() -> [String: SwiftValue] {
+        let value = String(repeating: "x", count: 13_000)
+        return Dictionary(uniqueKeysWithValues: (0..<300).map { index in
+            ("payload\(index)", .string(value))
+        })
     }
 }
 

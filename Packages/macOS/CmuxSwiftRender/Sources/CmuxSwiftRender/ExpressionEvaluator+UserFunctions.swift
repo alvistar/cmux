@@ -13,7 +13,16 @@ extension ExpressionEvaluator {
         let scope = env.makeChild()
         let params = Array(decl.signature.parameterClause.parameters)
         let args = Array(call.arguments)
+        guard params.count <= RenderSecurityLimits.maxFunctionParameters,
+              args.count <= RenderSecurityLimits.maxFunctionParameters else {
+            env.budget.trip()
+            return scope
+        }
         for (index, param) in params.enumerated() where index < args.count {
+            guard env.budget.consume(), !env.budget.exceeded else {
+                env.budget.trip()
+                return scope
+            }
             let name = (param.secondName ?? param.firstName).text
             if let value = eval(args[index].expression, env) { scope.define(name, value) }
         }
@@ -26,7 +35,7 @@ extension ExpressionEvaluator {
     func callValueFunction(_ decl: FunctionDeclSyntax, _ call: FunctionCallExprSyntax, _ env: EvalEnvironment) -> SwiftValue? {
         env.budget.enter()
         defer { env.budget.leave() }
-        guard !env.budget.exceeded else { return nil }
+        guard env.budget.consume(), !env.budget.exceeded else { return nil }
         guard let body = decl.body else { return nil }
         return evalBlockValue(body.statements, bindParameters(decl, call, env))
     }
@@ -34,9 +43,11 @@ extension ExpressionEvaluator {
     func evalBlockValue(_ items: CodeBlockItemListSyntax, _ scope: EvalEnvironment) -> SwiftValue? {
         var last: SwiftValue?
         for item in items {
+            guard scope.budget.consume(), !scope.budget.exceeded else { return nil }
             let node = item.item
             if let decl = node.as(VariableDeclSyntax.self) {
                 for binding in decl.bindings {
+                    guard scope.budget.consume(), !scope.budget.exceeded else { return nil }
                     if let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
                        let value = binding.initializer.flatMap({ eval($0.value, scope) }) {
                         scope.define(name, value)
@@ -71,24 +82,35 @@ extension ExpressionEvaluator {
     }
 
     private func evalIfValue(_ ifExpr: IfExprSyntax, _ scope: EvalEnvironment) -> SwiftValue? {
-        let branchScope = scope.makeChild()
-        if conditionsPass(ifExpr.conditions, branchScope) {
-            return evalBlockValue(ifExpr.body.statements, branchScope)
+        // Walk an authored else-if chain iteratively. A long chain has low
+        // AST nesting but can still overflow the native stack if evaluated by
+        // recursive descent.
+        var current = ifExpr
+        var steps = 0
+        while true {
+            steps += 1
+            guard steps <= RenderSecurityLimits.maxValueDepth,
+                  scope.budget.consume(),
+                  !scope.budget.exceeded else { return nil }
+
+            let branchScope = scope.makeChild()
+            if conditionsPass(current.conditions, branchScope) {
+                return evalBlockValue(current.body.statements, branchScope)
+            }
+            guard let elseBody = current.elseBody else { return nil }
+            if let block = elseBody.as(CodeBlockSyntax.self) {
+                return evalBlockValue(block.statements, scope.makeChild())
+            }
+            guard let elseIf = elseBody.as(IfExprSyntax.self) else { return nil }
+            current = elseIf
         }
-        guard let elseBody = ifExpr.elseBody else { return nil }
-        if let block = elseBody.as(CodeBlockSyntax.self) {
-            return evalBlockValue(block.statements, scope.makeChild())
-        }
-        if let elseIf = elseBody.as(IfExprSyntax.self) {
-            return evalIfValue(elseIf, scope)
-        }
-        return nil
     }
 
     /// Evaluates an `if`/`guard` condition list, binding `if let` optionals into
     /// `scope`. Mirrors the view interpreter's version for value position.
     private func conditionsPass(_ conditions: ConditionElementListSyntax, _ scope: EvalEnvironment) -> Bool {
         for element in conditions {
+            guard scope.budget.consume(), !scope.budget.exceeded else { return false }
             if let binding = element.condition.as(OptionalBindingConditionSyntax.self) {
                 let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text
                 let resolved: SwiftValue?
@@ -114,6 +136,7 @@ extension ExpressionEvaluator {
     private func evalSwitchValue(_ switchExpr: SwitchExprSyntax, _ scope: EvalEnvironment) -> SwiftValue? {
         let subject = eval(switchExpr.subject, scope)
         for caseSyntax in switchExpr.cases {
+            guard scope.budget.consume(), !scope.budget.exceeded else { return nil }
             guard let switchCase = caseSyntax.as(SwitchCaseSyntax.self) else { continue }
             if switchCaseMatches(switchCase.label, subject, scope) {
                 return evalBlockValue(switchCase.statements, scope.makeChild())

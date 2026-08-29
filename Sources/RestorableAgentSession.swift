@@ -1682,7 +1682,14 @@ struct RestorableAgentSessionIndex: Sendable {
             let databasePath = URL(fileURLWithPath: home, isDirectory: true)
                 .appendingPathComponent("state_5.sqlite", isDirectory: false)
                 .path
-            let exists = fileManager.fileExists(atPath: databasePath)
+            // The index is an authority boundary. Do not classify a symlink,
+            // directory, or empty placeholder as a readable Codex store.
+            // The verifier repeats this check immediately before SQLite open;
+            // this cached probe only controls restore candidate selection.
+            var info = stat()
+            let exists = lstat(databasePath, &info) == 0
+                && (info.st_mode & S_IFMT) == S_IFREG
+                && info.st_size > 0
             codexIndexedStoreByHome[home] = exists
             return exists
         }

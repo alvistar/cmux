@@ -40,6 +40,18 @@ struct CustomSidebarValidationTests {
         #expect(report.entries.first?.kind == .js)
     }
 
+    @Test("does not traverse a symlinked sidebar directory")
+    func doesNotTraverseSymlinkedDirectory() throws {
+        let directory = try temporaryDirectory()
+        let outside = try temporaryDirectory()
+        try "sidebar(() => Text(\"outside\"))"
+            .write(to: outside.appendingPathComponent("outside.js"), atomically: true, encoding: .utf8)
+        let link = directory.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+
+        #expect(validator.discover(in: directory).isEmpty)
+    }
+
     @Test("reports JS programs that throw")
     func reportsThrowingJSProgram() throws {
         let directory = try temporaryDirectory()
@@ -51,6 +63,22 @@ struct CustomSidebarValidationTests {
         #expect(report.validCount == 0)
         #expect(report.errorCount == 1)
         #expect(report.entries.first?.errorMessage?.isEmpty == false)
+    }
+
+    @Test("rejects oversized sidebar files before interpretation")
+    @MainActor
+    func rejectsOversizedSidebarFiles() throws {
+        let directory = try temporaryDirectory()
+        let fileURL = directory.appendingPathComponent("oversized.js")
+        try String(repeating: "x", count: SidebarSecurityLimits.maxSourceBytes + 1)
+            .write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let report = validator.validate(fileURL: fileURL)
+        #expect(report.errorMessage == "Sidebar file is too large.")
+
+        let model = CustomSidebarModel(fileURL: fileURL)
+        model.reload()
+        #expect(model.state == .failed("Sidebar file is too large."))
     }
 
     @Test("reports JSON schema errors with root path")
@@ -65,6 +93,36 @@ struct CustomSidebarValidationTests {
         #expect(report.validCount == 0)
         #expect(report.errorCount == 1)
         #expect(report.entries.first?.errorMessage == "Missing key 'version' at root")
+    }
+
+    @Test("rejects JSON trees that exceed the renderer depth limit")
+    func rejectsDeepJSONTree() throws {
+        let directory = try temporaryDirectory()
+        var source = #"{"version":1,"root":"#
+        for _ in 0...SidebarSecurityLimits.maxDSLDepth {
+            source += #"{"type":"vstack","children":["#
+        }
+        source += #"{"type":"text","text":"leaf"}"#
+        for _ in 0...SidebarSecurityLimits.maxDSLDepth {
+            source += #"]}"#
+        }
+        source += #"}"#
+        let url = directory.appendingPathComponent("deep.json")
+        try source.write(to: url, atomically: true, encoding: .utf8)
+
+        let report = validator.validate(fileURL: url)
+        #expect(report.errorMessage == "Sidebar JSON exceeds a safe resource limit.")
+    }
+
+    @Test("rejects JSON values that can create unsafe layout or actions")
+    func rejectsUnsafeJSONValues() throws {
+        let directory = try temporaryDirectory()
+        let url = directory.appendingPathComponent("unsafe.json")
+        try #"{"version":1,"root":{"type":"button","title":"Close","size":-1,"action":{"type":"send"}}}"#
+            .write(to: url, atomically: true, encoding: .utf8)
+
+        let report = validator.validate(fileURL: url)
+        #expect(report.errorMessage == "Sidebar JSON exceeds a safe resource limit.")
     }
 
     @Test("reports Swift files that do not render a supported view")
@@ -92,6 +150,47 @@ struct CustomSidebarValidationTests {
         #expect(report.names == ["missing"])
         #expect(report.entries.first?.name == "missing")
         #expect(report.entries.first?.errorMessage == "Sidebar file is missing.")
+    }
+
+    @Test("does not probe outside the sidebar directory for an invalid name")
+    func invalidRequestedNameCannotEscapeDirectory() throws {
+        let directory = try temporaryDirectory()
+        let outside = directory.deletingLastPathComponent().appendingPathComponent("secret.js")
+        try "sidebar(() => Text(\"secret\"))"
+            .write(to: outside, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        let report = validator.validate(directory: directory, name: "../secret")
+
+        #expect(report.errorCount == 1)
+        #expect(report.entries.first?.errorMessage == "Sidebar file is missing.")
+        #expect(report.entries.first?.fileURL.path == directory.appendingPathComponent("invalid-sidebar-name.json").path)
+    }
+
+    @Test("bounds the display name for a direct invalid URL")
+    func directInvalidURLDoesNotRetainPathInput() throws {
+        let directory = try temporaryDirectory()
+        let oversizedName = String(repeating: "x", count: 4_096)
+        let report = validator.validate(
+            fileURL: directory.appendingPathComponent("\(oversizedName).js")
+        )
+
+        #expect(report.errorMessage == "Sidebar file is missing.")
+        #expect(report.name == "invalid-sidebar-name")
+    }
+
+    @Test("does not validate a symlinked sidebar file")
+    func directValidationRejectsSymlink() throws {
+        let directory = try temporaryDirectory()
+        let outside = try temporaryDirectory().appendingPathComponent("outside.js")
+        try "sidebar(() => Text(\"outside\"))"
+            .write(to: outside, atomically: true, encoding: .utf8)
+        let link = directory.appendingPathComponent("link.js")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+
+        let report = validator.validate(fileURL: link)
+
+        #expect(report.errorMessage == "Sidebar file is missing.")
     }
 
     @Test("downloadable custom sidebar examples validate")
@@ -140,6 +239,41 @@ struct CustomSidebarValidationTests {
             Issue.record("Expected JSON sidebar state after Swift file is removed")
             return
         }
+    }
+
+    @MainActor
+    @Test("model skips a higher-priority symlink source")
+    func modelSkipsSymlinkedPreferredFile() throws {
+        let directory = try temporaryDirectory()
+        let outside = try temporaryDirectory()
+        let safeSwift = directory.appendingPathComponent("finder.swift")
+        try "Text(\"safe\")".write(to: safeSwift, atomically: true, encoding: .utf8)
+        try "sidebar(() => Text(\"outside\"))"
+            .write(to: outside.appendingPathComponent("outside.js"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("finder.js"),
+            withDestinationURL: outside.appendingPathComponent("outside.js")
+        )
+
+        let model = CustomSidebarModel(fileURL: safeSwift)
+        model.reload()
+        guard case let .swiftSource(source) = model.state else {
+            Issue.record("Expected the safe Swift source")
+            return
+        }
+        #expect(source.contains("safe"))
+    }
+
+    @MainActor
+    @Test("model rejects an initial path outside its selected sidebar name")
+    func modelRejectsMismatchedInitialPath() throws {
+        let directory = try temporaryDirectory()
+        let fileURL = directory.appendingPathComponent("finder.txt")
+        try "not a sidebar".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let model = CustomSidebarModel(fileURL: fileURL)
+        model.reload()
+        #expect(model.state == .missing)
     }
 
     private func temporaryDirectory() throws -> URL {

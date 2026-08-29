@@ -2,18 +2,37 @@ import Foundation
 
 /// Retains bounded terminal-scan generations for subsequent artifact reads.
 public actor TerminalArtifactAuthorizationStore {
+    private struct SurfaceKey: Hashable {
+        let workspaceID: String
+        let surfaceID: String
+    }
+
     private typealias Generation = (
         ordinal: UInt64,
         canonicalPaths: Set<String>,
         expiresAt: Date
     )
 
+    /// IDs normally come from UUIDs. Keep malformed RPC values from becoming
+    /// large dictionary keys or consuming the store's bounded surface slots.
+    private static let maximumIdentifierBytes = 256
+    /// A normal terminal scan returns at most 200 rows. Retain a larger hard
+    /// ceiling for alternate callers without allowing an unbounded Set to be
+    /// held by every generation.
+    private static let maximumAuthorizedPathCount = 4_096
+    /// Keep the union returned to a caller bounded even when all retained
+    /// generations are full.
+    private static let maximumAuthorizedUnionPathCount = 16_384
+    private static let maximumPathBytes = 4 * 1024
+    private static let maximumGenerations = 64
+    private static let maximumSurfaces = 1_024
+
     private let timeToLive: TimeInterval
     private let maximumGenerationsPerSurface: Int
     private let maximumSurfaceCount: Int
-    private var generationsBySurfaceKey: [String: [Generation]] = [:]
-    private var nextOrdinalBySurfaceKey: [String: UInt64] = [:]
-    private var lastAccessBySurfaceKey: [String: Date] = [:]
+    private var generationsBySurfaceKey: [SurfaceKey: [Generation]] = [:]
+    private var nextOrdinalBySurfaceKey: [SurfaceKey: UInt64] = [:]
+    private var lastAccessBySurfaceKey: [SurfaceKey: Date] = [:]
 
     /// Creates a bounded authorization store.
     ///
@@ -26,9 +45,15 @@ public actor TerminalArtifactAuthorizationStore {
         maximumGenerationsPerSurface: Int = 4,
         maximumSurfaceCount: Int = 64
     ) {
-        self.timeToLive = max(1, timeToLive)
-        self.maximumGenerationsPerSurface = max(1, maximumGenerationsPerSurface)
-        self.maximumSurfaceCount = max(1, maximumSurfaceCount)
+        self.timeToLive = timeToLive.isFinite ? min(max(1, timeToLive), 24 * 60 * 60) : 10 * 60
+        self.maximumGenerationsPerSurface = min(
+            max(1, maximumGenerationsPerSurface),
+            Self.maximumGenerations
+        )
+        self.maximumSurfaceCount = min(
+            max(1, maximumSurfaceCount),
+            Self.maximumSurfaces
+        )
     }
 
     /// Records one canonical terminal-scan generation.
@@ -44,14 +69,25 @@ public actor TerminalArtifactAuthorizationStore {
         canonicalPaths: Set<String>,
         at date: Date = Date()
     ) {
+        guard let key = validSurfaceKey(workspaceID: workspaceID, surfaceID: surfaceID),
+              date.timeIntervalSinceReferenceDate.isFinite else {
+            return
+        }
         purgeExpired(at: date)
-        let key = surfaceKey(workspaceID: workspaceID, surfaceID: surfaceID)
         let ordinal = (nextOrdinalBySurfaceKey[key] ?? 0) &+ 1
         nextOrdinalBySurfaceKey[key] = ordinal
         var generations = generationsBySurfaceKey[key] ?? []
         generations.append((
             ordinal: ordinal,
-            canonicalPaths: canonicalPaths,
+            canonicalPaths: Set(
+                canonicalPaths.lazy
+                    .filter { path in
+                        path.hasPrefix("/")
+                            && path.utf8.count <= Self.maximumPathBytes
+                            && !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+                    }
+                    .prefix(Self.maximumAuthorizedPathCount)
+            ),
             expiresAt: date.addingTimeInterval(timeToLive)
         ))
         if generations.count > maximumGenerationsPerSurface {
@@ -74,17 +110,41 @@ public actor TerminalArtifactAuthorizationStore {
         surfaceID: String,
         at date: Date = Date()
     ) -> Set<String> {
+        guard let key = validSurfaceKey(workspaceID: workspaceID, surfaceID: surfaceID),
+              date.timeIntervalSinceReferenceDate.isFinite else {
+            return []
+        }
         purgeExpired(at: date)
-        let key = surfaceKey(workspaceID: workspaceID, surfaceID: surfaceID)
         guard let generations = generationsBySurfaceKey[key] else { return [] }
         lastAccessBySurfaceKey[key] = date
-        return generations.reduce(into: Set<String>()) { result, generation in
-            result.formUnion(generation.canonicalPaths)
+        var result = Set<String>()
+        result.reserveCapacity(min(
+            Self.maximumAuthorizedUnionPathCount,
+            generations.reduce(into: 0) { partialResult, generation in
+                partialResult += generation.canonicalPaths.count
+            }
+        ))
+        for generation in generations {
+            for path in generation.canonicalPaths {
+                result.insert(path)
+                if result.count >= Self.maximumAuthorizedUnionPathCount {
+                    return result
+                }
+            }
         }
+        return result
     }
 
-    private func surfaceKey(workspaceID: String, surfaceID: String) -> String {
-        "\(workspaceID)\u{0}\(surfaceID)"
+    private func validSurfaceKey(workspaceID: String, surfaceID: String) -> SurfaceKey? {
+        guard !workspaceID.isEmpty,
+              !surfaceID.isEmpty,
+              workspaceID.utf8.count <= Self.maximumIdentifierBytes,
+              surfaceID.utf8.count <= Self.maximumIdentifierBytes,
+              !workspaceID.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              !surfaceID.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return SurfaceKey(workspaceID: workspaceID, surfaceID: surfaceID)
     }
 
     private func purgeExpired(at date: Date) {

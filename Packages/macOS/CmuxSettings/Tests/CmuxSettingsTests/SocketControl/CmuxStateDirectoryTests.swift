@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 
 @testable import CmuxSettings
@@ -100,6 +101,31 @@ import Testing
 
         #expect(!SocketControlPasswordStore.migratePasswordFile(from: legacy, to: destination, fileManager: .default))
         #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    @Test func refusesSymlinkedLegacyPassword() throws {
+        let legacyDir = tempDir()
+        let destDir = tempDir()
+        defer {
+            try? FileManager.default.removeItem(at: legacyDir)
+            try? FileManager.default.removeItem(at: destDir)
+        }
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let target = legacyDir.appendingPathComponent("real-secret")
+        let legacy = legacyDir.appendingPathComponent(SocketControlPasswordStore.fileName)
+        let destination = destDir.appendingPathComponent(SocketControlPasswordStore.fileName)
+        try Data("do-not-copy".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: legacy, withDestinationURL: target)
+
+        #expect(!SocketControlPasswordStore.migratePasswordFile(
+            from: legacy,
+            to: destination,
+            fileManager: .default
+        ))
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        var metadata = stat()
+        #expect(lstat(legacy.path, &metadata) == 0)
+        #expect((metadata.st_mode & S_IFMT) == S_IFLNK)
     }
 
     /// When an atomic move fails (e.g. cross-device) but the copy succeeds, the

@@ -1,11 +1,16 @@
 import CMUXAgentLaunch
 import CmuxAgentChat
+import CmuxSwiftRenderUI
 import Foundation
 
 /// Main-actor registry of chat-capable agent sessions, built from agent
 /// hook events and the on-disk hook session stores.
 @MainActor
 final class AgentChatSessionRegistry {
+    /// Hard cap for records retained from hooks, process observation, and
+    /// local hook stores. Hook ids are local IPC input, so a compromised peer
+    /// must not be able to grow this dictionary and its derived indexes forever.
+    static let maximumRecords = 4_096
     private var records: [String: AgentChatSessionRecord] = [:]
     private var sessionSurfaceIndex = ChatSessionSurfaceIndex<String>()
     private var liveSessionIDBySurfaceID: [String: String] = [:]
@@ -58,7 +63,11 @@ final class AgentChatSessionRegistry {
         restoredRecords: [AgentChatSessionRecord] = []
     ) {
         self.hookStore = hookStore
-        for record in restoredRecords {
+        for var record in restoredRecords.prefix(Self.maximumRecords) {
+            guard Self.isSafeSessionIdentifier(record.sessionID) else { continue }
+            // Restored records may come from an older or tampered local
+            // store. Normalize the pid before arming any process watcher.
+            record.sanitizePID()
             records[record.sessionID] = record
             versionBySessionID[record.sessionID] = record.version
         }
@@ -94,7 +103,9 @@ final class AgentChatSessionRegistry {
         }
         exitWatchers[sessionID]?.source.cancel()
         exitWatchers[sessionID] = nil
-        guard record.state != .ended, let pid = record.pid else { return }
+        guard record.state != .ended,
+              let pid = record.pid,
+              AgentChatPIDValidation.isValid(pid) else { return }
         // ESRCH means the process is already gone; EPERM means it exists but is
         // not signalable, which still counts as alive.
         if kill(pid_t(pid), 0) != 0, errno == ESRCH {
@@ -148,7 +159,7 @@ final class AgentChatSessionRegistry {
                     state: .idle,
                     lastActivityAt: now,
                     title: nil,
-                    pid: session.pid
+                    pid: AgentChatPIDValidation.sanitized(session.pid)
                 )
                 if observedHasRealHookStoreIdentity {
                     record.rememberHookStoreSessionID(session.sessionID)
@@ -180,7 +191,7 @@ final class AgentChatSessionRegistry {
                     if rec.workspaceID == nil { rec.workspaceID = session.workspaceID }
                     if rec.workingDirectory == nil { rec.workingDirectory = session.workingDirectory }
                     if rec.transcriptPath == nil { rec.transcriptPath = session.transcriptPath }
-                    if rec.pid == nil { rec.pid = session.pid }
+                    if rec.pid == nil { rec.pid = AgentChatPIDValidation.sanitized(session.pid) }
                 }
             }
         }
@@ -394,7 +405,8 @@ final class AgentChatSessionRegistry {
                     }
                     continue
                 }
-                let alive = entry.pid.map { !processIsDead($0) } ?? false
+                let safePID = AgentChatPIDValidation.sanitized(entry.pid)
+                let alive = safePID.map { !processIsDead($0) } ?? false
                 var record = AgentChatSessionRecord(
                     sessionID: sessionID,
                     agentKind: kind,
@@ -405,7 +417,7 @@ final class AgentChatSessionRegistry {
                     state: alive ? .idle : .ended,
                     lastActivityAt: entry.updatedAt ?? .distantPast,
                     title: nil,
-                    pid: entry.pid
+                    pid: safePID
                 )
                 record.rememberHookStoreSessionID(entry.sessionID)
                 stampLifecycleTransition(previous: nil, current: &record, at: entry.updatedAt ?? Date())
@@ -469,7 +481,7 @@ final class AgentChatSessionRegistry {
             // cannot be trusted here because the CLI posts this event
             // BEFORE rewriting the store, so a same-event consult would
             // re-adopt the dead pid. Suppress the consult for now.
-            record.pid = event.ppid
+            record.pid = AgentChatPIDValidation.sanitized(event.ppid)
             hookStoreConsultedAt[sessionID] = event.receivedAt
         }
         // The hook store is a whole-file JSON read+parse; never do it on the
@@ -627,6 +639,7 @@ final class AgentChatSessionRegistry {
         workingDirectory: String?
     ) {
         let sessionID = Self.normalizedSessionID(rawSessionID, source: source)
+        guard !sessionID.isEmpty else { return }
         let now = Date()
         #if DEBUG
         cmuxDebugLog(
@@ -634,9 +647,12 @@ final class AgentChatSessionRegistry {
             + "surface=\((surfaceID ?? "nil").prefix(8)) existed=\(records[sessionID] != nil)"
         )
         #endif
-        let normalizedSurface = surfaceID.flatMap { $0.isEmpty ? nil : $0 }
-        let normalizedWorkspace = workspaceID.flatMap { $0.isEmpty ? nil : $0 }
-        let normalizedCwd = workingDirectory.flatMap { $0.isEmpty ? nil : $0 }
+        let normalizedSurface = Self.boundedBinding(surfaceID)
+        let normalizedWorkspace = Self.boundedBinding(workspaceID)
+        let normalizedCwd = workingDirectory.flatMap {
+            let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return SidebarSecurityLimits.isSafeAbsolutePath(value) ? value : nil
+        }
         if records[sessionID] != nil {
             update(sessionID: sessionID) { record in
                 if let normalizedSurface { record.surfaceID = normalizedSurface }
@@ -666,6 +682,17 @@ final class AgentChatSessionRegistry {
         stampLifecycleTransition(previous: nil, current: &record, at: now)
         stampVersion(&record)
         storeRecord(record, replacing: nil)
+    }
+
+    private static func boundedBinding(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= SidebarSecurityLimits.maxIdentifierBytes,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return trimmed
     }
 
     /// Reads one session's hook-store entry OFF the main actor and applies any
@@ -717,11 +744,36 @@ final class AgentChatSessionRegistry {
     private func storeRecord(
         _ record: AgentChatSessionRecord,
         replacing previous: AgentChatSessionRecord?
-    ) {
+    ) -> Bool {
+        guard Self.isSafeSessionIdentifier(record.sessionID) else { return false }
+        if records[record.sessionID] == nil,
+           !admitNewRecord() {
+            return false
+        }
         records[record.sessionID] = record
         syncProcessExitWatch(for: record)
         updateSessionIndexes(previous: previous, current: record)
         onRecordChanged?(record, previous)
+        return true
+    }
+
+    /// Makes room for a new record before any dictionary or process watcher is
+    /// retained. Evict only an ended record. If every record is active, reject
+    /// the new untrusted identity rather than letting a flood evict live work.
+    private func admitNewRecord() -> Bool {
+        guard records.count >= Self.maximumRecords else { return true }
+        guard let victim = records.values
+            .filter({ Self.stateIsEnded($0.state) })
+            .min(by: { lhs, rhs in
+                if lhs.lastActivityAt != rhs.lastActivityAt {
+                    return lhs.lastActivityAt < rhs.lastActivityAt
+                }
+                return lhs.sessionID < rhs.sessionID
+            }) else {
+            return false
+        }
+        removeRecord(sessionID: victim.sessionID)
+        return records.count < Self.maximumRecords
     }
 
     /// Removes one record and reconciles every derived registry structure.
@@ -731,6 +783,10 @@ final class AgentChatSessionRegistry {
         exitWatchers[sessionID]?.source.cancel()
         exitWatchers[sessionID] = nil
         hookStoreConsultedAt.removeValue(forKey: sessionID)
+        // A version is meaningful only while its record is retained. Remove
+        // the tombstone with the record so an attacker cannot grow this
+        // auxiliary dictionary by cycling unique session ids forever.
+        versionBySessionID.removeValue(forKey: sessionID)
         updateSessionIndexes(previous: record, current: nil)
         onRecordRemoved?(record)
     }
@@ -839,7 +895,8 @@ final class AgentChatSessionRegistry {
     }
 
     private func processIsDead(_ pid: Int) -> Bool {
-        kill(pid_t(pid), 0) != 0 && errno == ESRCH
+        guard AgentChatPIDValidation.isValid(pid) else { return true }
+        return kill(pid_t(pid), 0) != 0 && errno == ESRCH
     }
 
 }

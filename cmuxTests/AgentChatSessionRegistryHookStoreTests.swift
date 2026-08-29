@@ -260,6 +260,54 @@ struct AgentChatSessionRegistryHookStoreTests {
         #expect(registry.liveSession(surfaceID: surfaceID)?.sessionID == pendingID)
     }
 
+    @Test func hookStoreDropsOversizedBindingsAndDates() throws {
+        let home = try temporaryHomeDirectory()
+        let directory = home.appendingPathComponent(".cmuxterm", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let sessionID = "session-bounded"
+        let payload: [String: Any] = [
+            "sessions": [
+                sessionID: [
+                    "workspaceId": String(repeating: "w", count: 129),
+                    "surfaceId": String(repeating: "s", count: 129),
+                    "cwd": String(repeating: "c", count: 4 * 1024 + 1),
+                    "transcriptPath": String(repeating: "t", count: 4 * 1024 + 1),
+                    "updatedAt": 1e300,
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        try data.write(to: directory.appendingPathComponent("claude-hook-sessions.json"))
+
+        let entries = AgentChatHookSessionStore(homeDirectory: home).entries(agentSource: "claude")
+        let entry = try #require(entries.first)
+        #expect(entry.sessionID == sessionID)
+        #expect(entry.workspaceID == nil)
+        #expect(entry.surfaceID == nil)
+        #expect(entry.workingDirectory == nil)
+        #expect(entry.transcriptPath == nil)
+        #expect(entry.updatedAt == nil)
+    }
+
+    @Test func hookStoreDropsSessionKeysThatCouldEscapeIdentifierBoundaries() throws {
+        let home = try temporaryHomeDirectory()
+        let directory = home.appendingPathComponent(".cmuxterm", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let payload: [String: Any] = [
+            "sessions": [
+                "../outside": [:],
+                "nested\\session": [:],
+                "control\u{001B}session": [:],
+                "valid-session": [:],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        try data.write(to: directory.appendingPathComponent("claude-hook-sessions.json"))
+
+        let entries = AgentChatHookSessionStore(homeDirectory: home).entries(agentSource: "claude")
+        #expect(entries.map(\.sessionID) == ["valid-session"])
+    }
+
     private func guaranteedDeadPID() -> Int? {
         for pid in 900_000..<1_000_000 {
             errno = 0

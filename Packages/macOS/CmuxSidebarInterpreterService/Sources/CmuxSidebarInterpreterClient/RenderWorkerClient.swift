@@ -22,6 +22,11 @@ import Foundation
 /// - A worker death (EOF on its pipe) just drops the child; the host's
 ///   periodic scene updates relaunch it within a tick.
 public actor RenderWorkerClient {
+    /// A remounting sidebar normally has one subscriber. Keep a bounded
+    /// ceiling so a caller that repeatedly subscribes without consuming or
+    /// cancelling streams cannot retain an unbounded continuation table.
+    private static let maximumSubscribers = 32
+
     /// Location of the worker executable (the app re-executes its own binary).
     nonisolated let executableURL: URL
     /// Arguments for the worker process (the render-worker mode flag).
@@ -72,7 +77,7 @@ public actor RenderWorkerClient {
         self.executableURL = executableURL
         self.arguments = arguments
         self.sourceKey = sourceKey
-        self.ackTimeout = ackTimeout
+        self.ackTimeout = RenderWorkerDeadline.clamp(ackTimeout)
         self.extraEnvironment = extraEnvironment
     }
 
@@ -83,9 +88,18 @@ public actor RenderWorkerClient {
     /// down event delivery for everyone else. A new subscriber immediately
     /// receives the live worker's current context id, if any.
     public func subscribe() -> AsyncStream<RenderWorkerEvent> {
+        let (stream, continuation) = AsyncStream<RenderWorkerEvent>.makeStream(
+            bufferingPolicy: .bufferingOldest(64)
+        )
+        guard subscribers.count < Self.maximumSubscribers else {
+            continuation.finish()
+            return stream
+        }
         let id = nextSubscriberID
-        nextSubscriberID += 1
-        let (stream, continuation) = AsyncStream.makeStream(of: RenderWorkerEvent.self)
+        nextSubscriberID &+= 1
+        // Subscriber callbacks are external consumers. Keep a bounded
+        // mailbox so a stalled surface cannot make worker events accumulate
+        // without limit.
         continuation.onTermination = { [weak self] _ in
             Task { [weak self] in await self?.unsubscribe(id) }
         }
@@ -122,6 +136,7 @@ public actor RenderWorkerClient {
             topInset: topInset,
             bottomInset: bottomInset
         )
+        guard scene.isWithinSecurityLimits() else { return }
         nextSceneSeq &+= 1
         lastScene = scene
         send(.scene(scene), ackSequence: scene.seq)
@@ -129,6 +144,7 @@ public actor RenderWorkerClient {
 
     /// Tells the worker the host surface's size or backing scale changed.
     public func resize(_ geometry: RenderSurfaceGeometry) {
+        guard geometry.isWithinSecurityLimits() else { return }
         guard geometry != lastGeometry else { return }
         lastGeometry = geometry
         send(.resize(geometry))
@@ -136,13 +152,16 @@ public actor RenderWorkerClient {
 
     /// Forwards a pointer interaction to be replayed in the worker.
     public func forward(_ event: RenderPointerEvent) {
+        guard event.isWithinSecurityLimits() else { return }
         send(.pointer(event))
     }
 
     /// Forwards an explicit reload request (host notifications don't cross
     /// the process boundary).
     public func requestReload(names: [String]?) {
-        send(.reloadSidebars(names))
+        let message = RenderWorkerInbound.reloadSidebars(names)
+        guard message.isWithinSecurityLimits() else { return }
+        send(message)
     }
 
     /// Terminates the worker. The next send relaunches it. Call from the
@@ -157,6 +176,7 @@ public actor RenderWorkerClient {
         _ message: RenderWorkerInbound,
         ackSequence: UInt64? = nil
     ) {
+        guard message.isWithinSecurityLimits() else { return }
         guard let outbound = RenderWorkerOutboundWrite(
             message: message,
             remainingRelaunches: 1,
@@ -212,7 +232,10 @@ public actor RenderWorkerClient {
 
     private func acked(_ seq: UInt64, generation gen: Int) {
         guard gen == generation else { return }
-        guard let pending = pendingAckSeq, seq >= pending else { return }
+        // A worker must acknowledge the exact scene currently guarded by the
+        // watchdog. Accepting a future sequence lets a malformed or replaced
+        // worker clear the deadline without ever applying the pending scene.
+        guard let pending = pendingAckSeq, seq == pending else { return }
         pendingAckSeq = nil
         ackWatchdog?.cancel()
         ackWatchdog = nil
@@ -245,15 +268,24 @@ public actor RenderWorkerClient {
         let stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout
-        if !extraEnvironment.isEmpty {
-            process.environment = ProcessInfo.processInfo.environment
-                .merging(extraEnvironment) { _, new in new }
-        }
+        process.environment = SidebarWorkerEnvironment.make(extra: extraEnvironment)
 
-        let channel = try LengthPrefixedMessageChannel(
-            readFD: stdout.fileHandleForReading.fileDescriptor,
-            writeFD: stdin.fileHandleForWriting.fileDescriptor
-        )
+        let channel: LengthPrefixedMessageChannel
+        do {
+            channel = try LengthPrefixedMessageChannel(
+                readFD: stdout.fileHandleForReading.fileDescriptor,
+                writeFD: stdin.fileHandleForWriting.fileDescriptor
+            )
+        } catch {
+            // Channel setup can fail before Process owns the descriptors.
+            // Close every Pipe end so repeated launch failures cannot exhaust
+            // the host's descriptor table.
+            try? stdin.fileHandleForReading.close()
+            try? stdin.fileHandleForWriting.close()
+            try? stdout.fileHandleForReading.close()
+            try? stdout.fileHandleForWriting.close()
+            throw error
+        }
         let writer = RenderWorkerWritePump(
             channel: channel,
             generation: gen,
@@ -264,7 +296,17 @@ public actor RenderWorkerClient {
             Task { await self.workerEnded(generation: gen) }
         }
 
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            // `Process.run()` may fail before the child inherits the pipes.
+            // The normal post-launch close path does not run in that case.
+            try? stdin.fileHandleForReading.close()
+            try? stdin.fileHandleForWriting.close()
+            try? stdout.fileHandleForReading.close()
+            try? stdout.fileHandleForWriting.close()
+            throw error
+        }
         // The host owns stdin's write end and stdout's read end. Keeping the
         // other parent copies open would hide worker EOF/EPIPE from the
         // channel, so close them once the child has inherited its endpoints.
@@ -274,9 +316,7 @@ public actor RenderWorkerClient {
         } catch {
             try? stdin.fileHandleForReading.close()
             try? stdout.fileHandleForWriting.close()
-            if process.isRunning {
-                process.terminate()
-            }
+            RenderWorkerProcessTermination.terminate(process)
             throw error
         }
         child = RenderChild(
@@ -294,10 +334,21 @@ public actor RenderWorkerClient {
         let readChannel = channel
         let reader = Thread { [weak self] in
             let decoder = JSONDecoder()
+            var invalidFrameCount = 0
             while let data = readChannel.receiveMessage() {
-                guard let message = try? decoder.decode(RenderWorkerOutbound.self, from: data) else {
+                guard JSONFrameGuard.isBounded(data),
+                      let message = try? decoder.decode(RenderWorkerOutbound.self, from: data),
+                      message.isWithinSecurityLimits() else {
+                    invalidFrameCount += 1
+                    if invalidFrameCount >= JSONFrameGuard.maximumConsecutiveInvalidFrames {
+                        Task { [weak self] in
+                            await self?.protocolViolation(generation: gen)
+                        }
+                        break
+                    }
                     continue
                 }
+                invalidFrameCount = 0
                 Task { [weak self] in
                     guard let self else { return }
                     await self.deliver(message, generation: gen)
@@ -364,6 +415,7 @@ public actor RenderWorkerClient {
 
     private func deliver(_ message: RenderWorkerOutbound, generation gen: Int) {
         guard gen == generation else { return } // ignore a superseded worker
+        guard message.isWithinSecurityLimits() else { return }
         switch message {
         case let .context(contextId):
             currentContextId = contextId
@@ -376,6 +428,11 @@ public actor RenderWorkerClient {
         }
     }
 
+    private func protocolViolation(generation gen: Int) {
+        guard gen == generation else { return }
+        discardWorker()
+    }
+
     /// Terminates the current worker and forgets it, so the next send
     /// relaunches a fresh one. The old worker's reader/termination handler
     /// run under its now-stale generation and no-op.
@@ -384,9 +441,10 @@ public actor RenderWorkerClient {
         if let doomed = child {
             doomed.writer.cancel()
             try? doomed.stdin.fileHandleForWriting.close()
-            if doomed.process.isRunning {
-                doomed.process.terminate()
-            }
+            // Wake a reader blocked in receiveMessage while the terminated
+            // worker is being reaped. The generation guard ignores its EOF.
+            try? doomed.stdout.fileHandleForReading.close()
+            RenderWorkerProcessTermination.terminate(doomed.process)
         }
         child = nil
         ackWatchdog?.cancel()
@@ -401,6 +459,9 @@ public actor RenderWorkerClient {
         child?.writer.cancel()
         if let stdin = child?.stdin {
             try? stdin.fileHandleForWriting.close()
+        }
+        if let stdout = child?.stdout {
+            try? stdout.fileHandleForReading.close()
         }
         child = nil
         ackWatchdog?.cancel()

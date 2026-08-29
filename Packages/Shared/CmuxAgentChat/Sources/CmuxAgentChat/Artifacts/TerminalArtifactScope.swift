@@ -40,6 +40,8 @@ public struct TerminalArtifactScope: Sendable {
     /// - Parameter limit: Maximum paths to return.
     /// - Returns: Canonical absolute paths authorized by the terminal text.
     public func artifactPaths(limit: Int = 200) -> [String] {
+        let safeLimit = min(max(0, limit), ChatArtifactSecurityLimits.maxIndexedReferences)
+        guard safeLimit > 0 else { return [] }
         let candidates = detector.paths(in: terminalText).compactMap(absolutePath(for:))
         var seen: Set<String> = []
         var result: [String] = []
@@ -53,7 +55,7 @@ public struct TerminalArtifactScope: Sendable {
                 continue
             }
             result.append(canonical)
-            if result.count >= limit { break }
+            if result.count >= safeLimit { break }
         }
         return result
     }
@@ -103,12 +105,17 @@ public struct TerminalArtifactScope: Sendable {
 
     private func absolutePath(for token: String) -> String? {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
         if trimmed.hasPrefix("/") {
             return (trimmed as NSString).standardizingPath
         }
         guard let workingDirectory,
-              !workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              !workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              workingDirectory.hasPrefix("/"),
+              workingDirectory.utf8.count <= ChatArtifactSecurityLimits.maxPathBytes,
+              !workingDirectory.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             return nil
         }
         let combined = (workingDirectory as NSString).appendingPathComponent(trimmed)

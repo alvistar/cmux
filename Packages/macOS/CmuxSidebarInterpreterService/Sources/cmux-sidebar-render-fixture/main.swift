@@ -19,6 +19,7 @@ import Foundation
 let environment = ProcessInfo.processInfo.environment
 let crashToken = environment["CMUX_RENDER_FIXTURE_CRASH_TOKEN"]
 let hangToken = environment["CMUX_RENDER_FIXTURE_HANG_TOKEN"]
+let futureAckToken = environment["CMUX_RENDER_FIXTURE_FUTURE_ACK_TOKEN"]
 let stopReading: Bool = {
     guard let path = environment["CMUX_RENDER_FIXTURE_STOP_READING_ONCE_PATH"],
           !path.isEmpty else {
@@ -67,7 +68,9 @@ if stopReading {
 }
 
 while let data = channel.receiveMessage() {
-    guard let message = try? decoder.decode(RenderWorkerInbound.self, from: data) else {
+    guard JSONFrameGuard.isBounded(data),
+          let message = try? decoder.decode(RenderWorkerInbound.self, from: data),
+          message.isWithinSecurityLimits() else {
         continue
     }
     switch message {
@@ -77,6 +80,13 @@ while let data = channel.receiveMessage() {
         }
         if let hangToken, !hangToken.isEmpty, scene.filePath == hangToken {
             continue // swallow the scene: never ack, simulating a hung renderer
+        }
+        if let futureAckToken, !futureAckToken.isEmpty, scene.filePath == futureAckToken {
+            // Deliberately acknowledge a sequence that was never sent. The
+            // host must keep waiting for the exact pending sequence instead of
+            // treating a future value as proof that this scene was applied.
+            send(.ack(scene.seq == UInt64.max ? 0 : scene.seq + 1))
+            continue
         }
         send(.ack(scene.seq))
     case .resize:

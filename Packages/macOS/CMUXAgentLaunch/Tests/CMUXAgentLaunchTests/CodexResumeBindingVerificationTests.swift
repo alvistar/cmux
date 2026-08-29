@@ -339,6 +339,51 @@ struct CodexResumeBindingVerificationTests {
         )
     }
 
+    @Test func symlinkedThreadIndexIsUnavailableAndCannotFallBack() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+
+        let sessionID = "019ff9ae-cbe1-7231-9478-0c55a8c44560"
+        let rollout = try fixture.writeRollout(sessionId: sessionID)
+        try fixture.insertThread(sessionId: sessionID, rolloutPath: rollout.path)
+
+        let indexedPath = fixture.codexHome.appendingPathComponent("state_5.sqlite")
+        let realPath = fixture.root.appendingPathComponent("state-real.sqlite")
+        try FileManager.default.moveItem(at: indexedPath, to: realPath)
+        try FileManager.default.createSymbolicLink(at: indexedPath, withDestinationURL: realPath)
+
+        // A symlink at the authoritative path must not be opened, and must
+        // not downgrade verification to the weaker rollout scan.
+        #expect(
+            CodexSessionResumeVerifier().verify(
+                sessionId: sessionID,
+                transcriptPath: rollout.path,
+                codexHome: fixture.codexHome.path
+            ) == .unavailable
+        )
+    }
+
+    @Test func indexedRolloutOutsideCodexHomeIsUnavailable() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+
+        let sessionID = "019ff9af-cbe1-7231-9478-0c55a8c44560"
+        let rollout = try fixture.writeRollout(sessionId: sessionID)
+        let outsideDirectory = fixture.root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDirectory, withIntermediateDirectories: true)
+        let moved = outsideDirectory.appendingPathComponent(rollout.lastPathComponent)
+        try FileManager.default.moveItem(at: rollout, to: moved)
+        try fixture.insertThread(sessionId: sessionID, rolloutPath: moved.path)
+
+        #expect(
+            CodexSessionResumeVerifier().verify(
+                sessionId: sessionID,
+                transcriptPath: nil,
+                codexHome: fixture.codexHome.path
+            ) == .unavailable
+        )
+    }
+
     @Test func unreadableThreadIndexDoesNotAcceptTranscriptFallback() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

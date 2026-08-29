@@ -163,4 +163,79 @@ struct WorkstreamEventTests {
         )
         #expect(object["tool_input"] as? String == "plain text")
     }
+
+    @Test("Decoding a scalar tool input preserves its raw text")
+    func decodesRawToolInputString() throws {
+        let data = #"{"session_id":"s","hook_event_name":"PreToolUse","_source":"claude","tool_input":"plain text"}"#.data(using: .utf8)!
+        let event = try JSONDecoder().decode(WorkstreamEvent.self, from: data)
+        #expect(event.toolInputJSON == "plain text")
+    }
+
+    @Test("Rejects oversized identity fields before registry admission")
+    func rejectsOversizedIdentityField() {
+        let session = String(repeating: "s", count: 513)
+        let data = """
+        {"session_id":"\(session)","hook_event_name":"SessionStart","_source":"claude"}
+        """.data(using: .utf8)!
+
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(WorkstreamEvent.self, from: data)
+        }
+    }
+
+    @Test("Rejects invalid parent process identifiers")
+    func rejectsInvalidParentProcessIdentifier() throws {
+        for value in ["0", "-1", "2147483648"] {
+            let data = "{\"session_id\":\"s\",\"hook_event_name\":\"SessionStart\",\"_source\":\"claude\",\"_ppid\":\(value)}".data(using: .utf8)!
+            #expect(throws: DecodingError.self) {
+                try JSONDecoder().decode(WorkstreamEvent.self, from: data)
+            }
+        }
+    }
+
+    @Test("Rejects deeply nested opaque tool input")
+    func rejectsDeepToolInput() {
+        let nested = String(repeating: "[", count: 70) + "0" + String(repeating: "]", count: 70)
+        let json = "{\"session_id\":\"s\",\"hook_event_name\":\"PreToolUse\",\"_source\":\"claude\",\"tool_input\":"
+            + nested + "}"
+        let data = json.data(using: .utf8)!
+
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(WorkstreamEvent.self, from: data)
+        }
+    }
+
+    @Test("Rejects oversized context prompt lists")
+    func rejectsOversizedContext() throws {
+        let prompts = (0..<257).map { _ in ["tool": "Bash", "prompt": "run"] }
+        let object: [String: Any] = [
+            "session_id": "s",
+            "hook_event_name": "AskUserQuestion",
+            "_source": "claude",
+            "context": ["allowedPrompts": prompts],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(WorkstreamEvent.self, from: data)
+        }
+    }
+
+    @Test("Rejects oversized context prompt text before retaining it")
+    func rejectsOversizedContextText() throws {
+        let oversized = String(repeating: "x", count: 64 * 1024 + 1)
+        let object: [String: Any] = [
+            "session_id": "s",
+            "hook_event_name": "AskUserQuestion",
+            "_source": "claude",
+            "context": [
+                "allowedPrompts": [["tool": "Bash", "prompt": oversized]],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(WorkstreamEvent.self, from: data)
+        }
+    }
 }

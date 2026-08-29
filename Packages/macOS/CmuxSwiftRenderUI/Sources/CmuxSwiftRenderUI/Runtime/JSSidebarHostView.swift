@@ -60,11 +60,6 @@ public struct JSSidebarHostView: View {
     }
 
     private func errorView(_ message: String) -> some View {
-        // Surface program errors on stderr for lab/debug runs, where the
-        // error view itself can't be seen.
-        if ProcessInfo.processInfo.environment["CMUX_SIDEBAR_MARQUEE_DEBUG"] == "1" {
-            FileHandle.standardError.write(Data("sidebar error: \(message)\n".utf8))
-        }
         return VStack(alignment: .leading, spacing: 6) {
             Label(
                 String(localized: "sidebar.custom.error", defaultValue: "Sidebar error", bundle: .module),
@@ -116,23 +111,41 @@ final class JSSidebarEngine {
     }
 
     func sync(source: String, dataContext: [String: SwiftValue], dispatch: SidebarActionDispatch) {
-        if source != lastSource || runtime == nil {
+        // A removed host key must stop being readable by authored code. The
+        // JS data API is intentionally update-only, so retaining the old
+        // runtime would leave a stale value (and potentially sensitive data)
+        // reachable forever. Restart on a namespace change, then seed only the
+        // current keys. Value-only changes still use the fine-grained path.
+        let dataNamespaceChanged = lastData.count != dataContext.count
+            || dataContext.keys.contains { lastData[$0] == nil }
+        if source != lastSource || runtime == nil || dataNamespaceChanged {
             lastSource = source
             lastData = [:]
             let runtime = SidebarJSRuntime()
-            runtime.dispatch = dispatch
+            runtime.dispatch = restrictedDispatch(dispatch)
             self.runtime = runtime
             runtime.start(source: source)
         } else {
-            runtime?.dispatch = dispatch
+            runtime?.dispatch = restrictedDispatch(dispatch)
         }
         guard let runtime, runtime.errorMessage == nil else {
-            lastData = dataContext
             return
         }
         for (key, value) in dataContext where lastData[key] != value {
             runtime.updateData(key: key, value: value)
         }
         lastData = dataContext
+    }
+
+    /// Keep the capability check next to the JS host boundary as a defense in
+    /// depth. The app dispatch path repeats the check before it reaches the
+    /// socket, so a package host cannot accidentally widen the bridge by
+    /// injecting an unchecked sink.
+    private func restrictedDispatch(_ dispatch: SidebarActionDispatch) -> SidebarActionDispatch {
+        let policy = SidebarActionPolicy.default
+        return SidebarActionDispatch { action in
+            guard let validated = policy.validated(action) else { return }
+            dispatch.run(validated)
+        }
     }
 }
