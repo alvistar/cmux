@@ -41,7 +41,8 @@ struct SidebarWorkspaceGroupHeaderView: View, Equatable {
             lhs.isFirstRow == rhs.isFirstRow &&
             lhs.isBeingDragged == rhs.isBeingDragged &&
             lhs.topDropIndicatorVisible == rhs.topDropIndicatorVisible &&
-            lhs.bottomDropIndicatorVisible == rhs.bottomDropIndicatorVisible
+            lhs.bottomDropIndicatorVisible == rhs.bottomDropIndicatorVisible &&
+            lhs.rendersAsContainer == rhs.rendersAsContainer
     }
 
     let groupId: UUID
@@ -75,6 +76,7 @@ struct SidebarWorkspaceGroupHeaderView: View, Equatable {
     let isBeingDragged: Bool
     let topDropIndicatorVisible: Bool
     let bottomDropIndicatorVisible: Bool
+    let rendersAsContainer: Bool
     let onToggleCollapsed: () -> Void
     let onFocusAnchor: (NSEvent.ModifierFlags) -> Void
     let onTapPlus: () -> Void
@@ -376,23 +378,27 @@ struct SidebarWorkspaceGroupHeaderView: View, Equatable {
                 action: onClearLatestNotifications
             )
             .disabled(!hasLatestNotifications)
-            Divider()
-            Button(
-                String(
-                    localized: "workspaceGroup.contextMenu.markAllRead",
-                    defaultValue: "Mark All Workspaces in Group as Read"
-                ),
-                action: onMarkAllRead
-            )
-            .disabled(!canMarkAllRead)
-            Button(
-                String(
-                    localized: "workspaceGroup.contextMenu.markAllUnread",
-                    defaultValue: "Mark All Workspaces in Group as Unread"
-                ),
-                action: onMarkAllUnread
-            )
-            .disabled(!canMarkAllUnread)
+            // A container header's own read actions already address every
+            // member, so these would be a second copy of the same command.
+            if !rendersAsContainer {
+                Divider()
+                Button(
+                    String(
+                        localized: "workspaceGroup.contextMenu.markAllRead",
+                        defaultValue: "Mark All Workspaces in Group as Read"
+                    ),
+                    action: onMarkAllRead
+                )
+                .disabled(!canMarkAllRead)
+                Button(
+                    String(
+                        localized: "workspaceGroup.contextMenu.markAllUnread",
+                        defaultValue: "Mark All Workspaces in Group as Unread"
+                    ),
+                    action: onMarkAllUnread
+                )
+                .disabled(!canMarkAllUnread)
+            }
             Divider()
             Button(
                 String(

@@ -586,17 +586,21 @@ final class SidebarGroupHeaderTableCellView: NSTableCellView {
             enabled: model.hasLatestNotifications,
             action: actions.onClearLatestNotifications
         ))
-        menu.addItem(.separator())
-        menu.addItem(menuItem(
-            String(localized: "workspaceGroup.contextMenu.markAllRead", defaultValue: "Mark All Workspaces in Group as Read"),
-            enabled: model.canMarkAllRead,
-            action: actions.onMarkAllRead
-        ))
-        menu.addItem(menuItem(
-            String(localized: "workspaceGroup.contextMenu.markAllUnread", defaultValue: "Mark All Workspaces in Group as Unread"),
-            enabled: model.canMarkAllUnread,
-            action: actions.onMarkAllUnread
-        ))
+        // A container header's own read actions already address every member,
+        // so these would be a second copy of the same command.
+        if !model.rendersAsContainer {
+            menu.addItem(.separator())
+            menu.addItem(menuItem(
+                String(localized: "workspaceGroup.contextMenu.markAllRead", defaultValue: "Mark All Workspaces in Group as Read"),
+                enabled: model.canMarkAllRead,
+                action: actions.onMarkAllRead
+            ))
+            menu.addItem(menuItem(
+                String(localized: "workspaceGroup.contextMenu.markAllUnread", defaultValue: "Mark All Workspaces in Group as Unread"),
+                enabled: model.canMarkAllUnread,
+                action: actions.onMarkAllUnread
+            ))
+        }
         menu.addItem(.separator())
         appendConfigAndDocsItems(to: menu)
         menu.addItem(.separator())

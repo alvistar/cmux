@@ -169469,6 +169469,108 @@
         }
       }
     },
+    "settings.app.workspaceGroupHeaderStyle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workspace Group Folder Row"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークスペースグループのフォルダ行"
+          }
+        }
+      }
+    },
+    "settings.app.workspaceGroupHeaderStyle.anchor.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group's first workspace is drawn as the folder row. Clicking the folder opens that workspace."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループの最初のワークスペースがフォルダ行として描画されます。フォルダをクリックするとそのワークスペースが開きます。"
+          }
+        }
+      }
+    },
+    "settings.app.workspaceGroupHeaderStyle.container.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The folder row is a container. Every workspace keeps its own row, and clicking the folder expands or collapses it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォルダ行はコンテナです。すべてのワークスペースが独自の行を保持し、フォルダをクリックすると展開または折りたたまれます。"
+          }
+        }
+      }
+    },
+    "workspaceGroup.headerStyle.anchor": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First workspace"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最初のワークスペース"
+          }
+        }
+      }
+    },
+    "workspaceGroup.headerStyle.container": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Container"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンテナ"
+          }
+        }
+      }
+    },
+    "settings.search.alias.setting.app.workspace-group-header-style": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "workspaceGroups.headerStyle group folder row container anchor session header first workspace sidebar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "workspaceGroups.headerStyle group folder row container anchor session header first workspace sidebar"
+          }
+        }
+      }
+    },
     "settings.app.workspaceInheritWorkingDirectory": {
       "extractionState": "manual",
       "localizations": {

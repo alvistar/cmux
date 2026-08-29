@@ -1026,6 +1026,7 @@
           "urlAllowlist": "Motifs d’hôte ou d’URL qui limitent la navigation du navigateur intégré. Les réglages suggèrent les origines de développement local ; enregistrer une liste active la restriction facultative. Supprimez des entrées pour les bloquer ou laissez la valeur utilisateur vide, sans politique gérée, pour désactiver la restriction."
         },
         "workspaceGroups": {
+          "headerStyle": "Whether a group's folder row draws its first workspace or acts as a pure container: `anchor` (the first workspace is the folder row; clicking it opens that workspace) or `container` (every workspace keeps its own row and clicking the folder expands or collapses it).",
           "newWorkspacePlacement": "Valeur globale par défaut indiquant où Cmd-N dans un groupe, le bouton + de l’en-tête du groupe et les actions de groupe configurées placent le nouveau workspace : `afterCurrent` (après le workspace actif du groupe, avec repli sur top), `top` (deuxième position, juste après l’ancre) ou `end` (après le dernier membre).",
           "byCwd": {
             "newWorkspacePlacement": "Remplacement par cwd indiquant où Cmd-N dans le groupe, le bouton + de l’en-tête du groupe et les actions de groupe configurées placent le nouveau workspace : `afterCurrent` (après le workspace actif du groupe, avec repli sur top), `top` (deuxième position, juste après l’ancre) ou `end` (après le dernier membre). Si absent, la valeur globale par défaut est utilisée."

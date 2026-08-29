@@ -973,6 +973,15 @@ final class CmuxSettingsFileStore {
         sourcePath: String,
         snapshot: inout ResolvedSettingsSnapshot
     ) {
+        // Parsed before `newWorkspacePlacement`, whose invalid branch returns
+        // from this function and would otherwise skip the rest of the section.
+        if let raw = jsonString(section["headerStyle"]) {
+            if let style = WorkspaceGroupHeaderStyle(rawString: raw) {
+                snapshot.managedUserDefaults[SettingCatalog().workspaceGroups.headerStyle.userDefaultsKey] = .string(style.rawValue)
+            } else {
+                logInvalid("workspaceGroups.headerStyle", sourcePath: sourcePath)
+            }
+        }
         if let raw = jsonString(section["newWorkspacePlacement"]) {
             guard let placement = WorkspaceGroupNewPlacement(rawString: raw) else {
                 logInvalid("workspaceGroups.newWorkspacePlacement", sourcePath: sourcePath)

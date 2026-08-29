@@ -1026,6 +1026,7 @@
           "urlAllowlist": "내장 브라우저 탐색을 제한하는 호스트 또는 URL 패턴입니다. 설정 화면은 로컬 개발 오리진을 제안하며, 목록을 저장하면 선택적 제한이 활성화됩니다. 항목을 삭제하면 해당 오리진을 차단하고, 관리 정책이 없을 때 사용자 값을 비워 제한을 해제할 수 있습니다."
         },
         "workspaceGroups": {
+          "headerStyle": "Whether a group's folder row draws its first workspace or acts as a pure container: `anchor` (the first workspace is the folder row; clicking it opens that workspace) or `container` (every workspace keeps its own row and clicking the folder expands or collapses it).",
           "newWorkspacePlacement": "그룹 안에서 Cmd-N, 그룹 헤더의 + 버튼, 구성된 그룹 액션이 새 workspace를 배치할 위치의 전역 기본값입니다: `afterCurrent` (활성 그룹 내 workspace 바로 뒤, 없으면 top), `top` (앵커 바로 뒤의 두 번째 위치), `end` (마지막 멤버 뒤).",
           "byCwd": {
             "newWorkspacePlacement": "그룹 안에서 Cmd-N, 그룹 헤더의 + 버튼, 구성된 그룹 액션이 새 workspace를 배치할 위치의 cwd별 재정의입니다: `afterCurrent` (활성 그룹 내 workspace 바로 뒤, 없으면 top), `top` (앵커 바로 뒤의 두 번째 위치), `end` (마지막 멤버 뒤). 생략하면 전역 기본값을 사용합니다."

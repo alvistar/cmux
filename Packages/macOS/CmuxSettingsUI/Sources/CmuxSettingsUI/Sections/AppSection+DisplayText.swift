@@ -53,6 +53,21 @@ extension AppSection {
         }
     }
 
+    func workspaceGroupHeaderStyleSubtitle(_ style: WorkspaceGroupHeaderStyle) -> String {
+        switch style {
+        case .anchor:
+            return String(
+                localized: "settings.app.workspaceGroupHeaderStyle.anchor.description",
+                defaultValue: "The group's first workspace is drawn as the folder row. Clicking the folder opens that workspace."
+            )
+        case .container:
+            return String(
+                localized: "settings.app.workspaceGroupHeaderStyle.container.description",
+                defaultValue: "The folder row is a container. Every workspace keeps its own row, and clicking the folder expands or collapses it."
+            )
+        }
+    }
+
     func fileDropSubtitle(_ behavior: FileDropDefaultBehavior) -> String {
         switch behavior {
         case .text:

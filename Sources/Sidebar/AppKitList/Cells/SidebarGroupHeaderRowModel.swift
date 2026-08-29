@@ -17,6 +17,10 @@ struct SidebarGroupHeaderRowModel: Equatable, Hashable {
     let isCollapsed: Bool
     let isPinned: Bool
     let isAnchorActive: Bool
+    /// Whether the header is a container that owns no workspace. Container
+    /// headers address the whole membership, so the separate "Mark All
+    /// Workspaces in Group" items would repeat the group items and are hidden.
+    let rendersAsContainer: Bool
     let isMultiSelected: Bool
     let multiSelectionBackgroundStyle: SidebarWorkspaceRowBackgroundStyle
     let memberCount: Int

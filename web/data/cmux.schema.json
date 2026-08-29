@@ -306,6 +306,13 @@
       "description": "Per-cwd customization for sidebar workspace groups. The anchor workspace's cwd is matched against the keys in `byCwd`; longest-match wins. Keys containing `*` or `?` are matched as fnmatch globs (with `~` expanded); other keys are path prefixes.",
       "additionalProperties": false,
       "properties": {
+        "headerStyle": {
+          "type": "string",
+          "enum": ["anchor", "container"],
+          "default": "anchor",
+          "description": "Whether a group's folder row draws its first workspace or acts as a pure container: `anchor` (the first workspace is the folder row; clicking it opens that workspace) or `container` (every workspace keeps its own row and clicking the folder expands or collapses it).",
+          "descriptionKey": "schemaDescriptions.workspaceGroups.headerStyle"
+        },
         "newWorkspacePlacement": {
           "type": "string",
           "enum": ["afterCurrent", "top", "end"],

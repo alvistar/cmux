@@ -1010,6 +1010,7 @@
           "urlAllowlist": "Шаблони хостів або URL, що обмежують навігацію у вбудованому браузері. Налаштування пропонують локальні джерела розробки; збереження списку вмикає необов’язкове обмеження. Видаліть записи, щоб заблокувати їх, або залиште значення користувача порожнім без керованої політики, щоб вимкнути обмеження."
         },
         "workspaceGroups": {
+          "headerStyle": "Whether a group's folder row draws its first workspace or acts as a pure container: `anchor` (the first workspace is the folder row; clicking it opens that workspace) or `container` (every workspace keeps its own row and clicking the folder expands or collapses it).",
           "newWorkspacePlacement": "Глобальне значення за замовчуванням для того, куди Cmd-N у групі, кнопка + у заголовку групи та налаштовані дії групи розміщують новий workspace: `afterCurrent` (після активного workspace у групі, з fallback до top), `top` (друга позиція одразу після якоря) або `end` (після останнього учасника).",
           "byCwd": {
             "newWorkspacePlacement": "Перевизначення для cwd, яке задає, куди Cmd-N у групі, кнопка + у заголовку групи та налаштовані дії групи розміщують новий workspace: `afterCurrent` (після активного workspace у групі, з fallback до top), `top` (друга позиція одразу після якоря) або `end` (після останнього учасника). Якщо пропущено, використовується глобальне значення за замовчуванням."

@@ -27,6 +27,7 @@ public struct AppSection: View {
     @State private var appearance: DefaultsValueModel<AppearanceMode>
     @State private var appIcon: DefaultsValueModel<AppIconMode>
     @State private var placement: DefaultsValueModel<WorkspacePlacement>
+    @State private var groupHeaderStyle: DefaultsValueModel<WorkspaceGroupHeaderStyle>
     @State private var inheritDir: DefaultsValueModel<Bool>
     @State private var minimalMode: DefaultsValueModel<WorkspacePresentationMode>
     @State private var keepWorkspaceOpen: DefaultsValueModel<Bool>
@@ -81,6 +82,7 @@ public struct AppSection: View {
         _appearance = State(initialValue: DefaultsValueModel(store: defaultsStore, key: catalog.app.appearance))
         _appIcon = State(initialValue: DefaultsValueModel(store: defaultsStore, key: catalog.app.appIcon))
         _placement = State(initialValue: DefaultsValueModel(store: defaultsStore, key: catalog.app.newWorkspacePlacement))
+        _groupHeaderStyle = State(initialValue: DefaultsValueModel(store: defaultsStore, key: catalog.workspaceGroups.headerStyle))
         _inheritDir = State(initialValue: DefaultsValueModel(store: defaultsStore, key: catalog.app.workspaceInheritWorkingDirectory))
         _minimalMode = State(initialValue: DefaultsValueModel(store: defaultsStore, key: catalog.app.presentationMode))
         _keepWorkspaceOpen = State(initialValue: DefaultsValueModel(store: defaultsStore, key: catalog.app.keepWorkspaceOpenWhenClosingLastSurface))
@@ -212,6 +214,31 @@ public struct AppSection: View {
                     Text(String(localized: "workspace.placement.top", defaultValue: "Top")).tag(WorkspacePlacement.top)
                     Text(String(localized: "workspace.placement.afterCurrent", defaultValue: "After current")).tag(WorkspacePlacement.afterCurrent)
                     Text(String(localized: "workspace.placement.end", defaultValue: "End")).tag(WorkspacePlacement.end)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+            SettingsCardDivider()
+
+            // Workspace Group Folder Row
+            SettingsCardRow(
+                configurationReview: .json("workspaceGroups.headerStyle"),
+                String(localized: "settings.app.workspaceGroupHeaderStyle", defaultValue: "Workspace Group Folder Row"),
+                subtitle: workspaceGroupHeaderStyleSubtitle(groupHeaderStyle.current),
+                controlWidth: Self.columnWidth
+            ) {
+                Picker("", selection: Binding(
+                    get: { groupHeaderStyle.current },
+                    set: { groupHeaderStyle.set($0) }
+                )) {
+                    Text(String(
+                        localized: "workspaceGroup.headerStyle.anchor",
+                        defaultValue: "First workspace"
+                    )).tag(WorkspaceGroupHeaderStyle.anchor)
+                    Text(String(
+                        localized: "workspaceGroup.headerStyle.container",
+                        defaultValue: "Container"
+                    )).tag(WorkspaceGroupHeaderStyle.container)
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
