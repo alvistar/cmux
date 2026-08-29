@@ -2078,6 +2078,7 @@ struct SidebarPinnedIndicatorColorTests {
             isCollapsed: false,
             isPinned: true,
             isAnchorActive: false,
+            rendersAsContainer: false,
             isMultiSelected: false,
             multiSelectionBackgroundStyle: .clear,
             memberCount: 1,
